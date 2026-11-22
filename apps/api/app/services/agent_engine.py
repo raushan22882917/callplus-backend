@@ -19,6 +19,7 @@ import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from app.core.config import get_settings
 from app.integrations.credentials import get_llm_key
@@ -739,7 +740,10 @@ async def _time_note(db: AsyncSession, tenant_id: uuid.UUID) -> str:
     from app.services import callbacks
 
     tenant = await db.get(Tenant, tenant_id)
-    tz = callbacks.tz_for(tenant.timezone if tenant else None)
+    return _time_note_for(callbacks.tz_for(tenant.timezone if tenant else None))
+
+
+def _time_note_for(tz) -> str:
     now = datetime.now(tz)
     return (
         f"\n\nIt is now {now.strftime('%A %d %B %Y, %I:%M %p')} ({tz.key}). "
@@ -753,6 +757,81 @@ async def _mission_for(db: AsyncSession, conversation: Conversation) -> str:
         return ""
     call = await db.get(Call, conversation.call_id)
     return mission_note(call.mission) if call is not None else ""
+
+
+@dataclass
+class _StaticContext:
+    """The parts of a turn's context that do not change during one call: the agent's tools and
+    model key, the caller's history and other channels, the mission, guardrails and time zone.
+    Building them takes a dozen database reads, so a live call builds them once and reuses them
+    for STATIC_CONTEXT_TTL; the caller's words, bookings and actions are read fresh every turn."""
+
+    prompt: str
+    llm_tools: list[dict]
+    llm_key: "str | LlmEndpoint | None"
+    has_guardrails: bool
+    guardrail_prompt: str
+    tz: Any
+
+
+STATIC_CONTEXT_TTL = 120.0
+_STATIC_CACHE_MAX = 2000
+_static_cache: dict[uuid.UUID, tuple[float, _StaticContext]] = {}
+
+
+def _cached_static(conversation_id: uuid.UUID) -> "_StaticContext | None":
+    hit = _static_cache.get(conversation_id)
+    if hit is None or time.monotonic() - hit[0] > STATIC_CONTEXT_TTL:
+        return None
+    return hit[1]
+
+
+def _remember_static(conversation_id: uuid.UUID, static: _StaticContext) -> None:
+    if len(_static_cache) >= _STATIC_CACHE_MAX:
+        cutoff = time.monotonic() - STATIC_CONTEXT_TTL
+        for key in [k for k, (at, _) in _static_cache.items() if at < cutoff]:
+            del _static_cache[key]
+        if len(_static_cache) >= _STATIC_CACHE_MAX:
+            _static_cache.clear()
+    _static_cache[conversation_id] = (time.monotonic(), static)
+
+
+def forget_static_context(conversation_id: uuid.UUID) -> None:
+    _static_cache.pop(conversation_id, None)
+
+
+async def _load_static(
+    db: AsyncSession,
+    tenant_id: uuid.UUID,
+    agent: AIAgent,
+    conversation: Conversation,
+    is_voice: bool,
+) -> _StaticContext:
+    from app.services import callbacks
+
+    llm_tools = await _enabled_tools_for_agent(db, agent.id)
+    llm_key = await get_llm_key(db, tenant_id)
+    customer = await db.get(Customer, conversation.customer_id) if conversation.customer_id else None
+    prompt = (
+        agent.system_prompt
+        + TOOL_HONESTY_RULES
+        + (voice_rules_for(agent) if is_voice else "")
+        + (WHATSAPP_RULES if conversation.channel == ConversationChannel.WHATSAPP else "")
+        + (caller_context(customer.phone, customer.name, voice=is_voice) if customer else "")
+        + await _customer_history(db, conversation)
+        + await other_channel_note(db, conversation)
+        + await _mission_for(db, conversation)
+    )
+    rules = await guardrails.load_rules(db, tenant_id, agent.id)
+    tenant = await db.get(Tenant, tenant_id)
+    return _StaticContext(
+        prompt=prompt,
+        llm_tools=llm_tools,
+        llm_key=llm_key,
+        has_guardrails=bool(rules),
+        guardrail_prompt=guardrails.build_guardrail_prompt(rules),
+        tz=callbacks.tz_for(tenant.timezone if tenant else None),
+    )
 
 
 async def _prepare_turn(
@@ -776,25 +855,25 @@ async def _prepare_turn(
     )
 
     history = await _recent_history(db, conversation.id)
-    llm_tools = await _enabled_tools_for_agent(db, agent.id)
-    sarvam_api_key = await get_llm_key(db, tenant_id)
     is_voice = conversation.channel == ConversationChannel.VOICE
-    customer = await db.get(Customer, conversation.customer_id) if conversation.customer_id else None
+    static = _cached_static(conversation.id) if is_voice else None
+    if static is None:
+        static = await _load_static(db, tenant_id, agent, conversation, is_voice)
+        if is_voice:
+            _remember_static(conversation.id, static)
+    # Guardrail rules are re-read only when the agent has some: they are checked against the
+    # finished reply, and that check needs the live rows.
+    guardrail_rules = (
+        await guardrails.load_rules(db, tenant_id, agent.id) if static.has_guardrails else []
+    )
+    llm_tools, sarvam_api_key = static.llm_tools, static.llm_key
     system_prompt = (
-        agent.system_prompt
-        + TOOL_HONESTY_RULES
-        + (voice_rules_for(agent) if is_voice else "")
-        + (WHATSAPP_RULES if conversation.channel == ConversationChannel.WHATSAPP else "")
-        + (caller_context(customer.phone, customer.name, voice=is_voice) if customer else "")
-        + await _customer_history(db, conversation)
-        + await other_channel_note(db, conversation)
+        static.prompt
         + await _booking_context(db, conversation)
         + actions_note(await _actions_this_conversation(db, conversation))
-        + await _mission_for(db, conversation)
-        + await _time_note(db, tenant_id)
+        + _time_note_for(static.tz)
+        + static.guardrail_prompt
     )
-    guardrail_rules = await guardrails.load_rules(db, tenant_id, agent.id)
-    system_prompt += guardrails.build_guardrail_prompt(guardrail_rules)
     system_prompt += extra_system
     messages: list[dict] = [{"role": "system", "content": system_prompt}, *history]
     if is_voice or conversation.channel == ConversationChannel.WHATSAPP:

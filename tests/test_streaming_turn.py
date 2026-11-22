@@ -38,6 +38,20 @@ def test_hindi_danda_and_markdown_and_urls():
     assert _split(["**Sure**, I can help. Visit https://x.com now."]) == ["Sure, I can help.", "Visit now."]
 
 
+def test_a_long_first_clause_is_spoken_before_its_sentence_ends():
+    # The caller hears the first clause while the model is still writing the rest.
+    assert _split(["Sure, I can book that appointment for you today, ", "which time works best? Okay, done."]) == [
+        "Sure, I can book that appointment for you today,",
+        "which time works best?",
+        "Okay, done.",
+    ]
+    # Short clauses, numbers like 1,000 and every later sentence wait for the sentence end.
+    assert _split(["Sure, that costs 1,000 rupees. Later, we can talk about delivery options, payment and more."]) == [
+        "Sure, that costs 1,000 rupees.",
+        "Later, we can talk about delivery options, payment and more.",
+    ]
+
+
 def test_reasoning_blocks_are_never_spoken_even_when_split_across_chunks():
     assert _split(["<thi", "nk>secret. plan</th", "ink>Hello there. How ", "are you?"]) == [
         "Hello there.",
@@ -263,3 +277,22 @@ async def test_endpoint_requires_the_internal_token_and_reports_missing_calls(cl
     assert (await client.post(f"/api/v1/internal/calls/{uuid.uuid4()}/turn/stream", json={"transcript": "x"})).status_code == 401
     events = await _post_stream(client, uuid.uuid4())
     assert events[0]["type"] == "error"
+
+
+def test_static_call_context_is_reused_within_a_call_and_expires(monkeypatch):
+    import uuid as _uuid
+
+    from app.services import agent_engine
+
+    clock = [1000.0]
+    monkeypatch.setattr(agent_engine.time, "monotonic", lambda: clock[0])
+    conversation_id = _uuid.uuid4()
+    static = agent_engine._StaticContext(
+        prompt="p", llm_tools=[], llm_key=None, has_guardrails=False, guardrail_prompt="", tz=None
+    )
+    agent_engine._remember_static(conversation_id, static)
+    assert agent_engine._cached_static(conversation_id) is static
+    clock[0] += agent_engine.STATIC_CONTEXT_TTL + 1
+    assert agent_engine._cached_static(conversation_id) is None
+    agent_engine.forget_static_context(conversation_id)
+    assert conversation_id not in agent_engine._static_cache

@@ -187,6 +187,10 @@ func (s *Session) runTurn(gen int) {
 		s.rememberAgentText(result.ReplyText)
 	}
 	if !firstAudio.IsZero() {
+		// Logged on every call so slow turns can be found in production logs: reply_ms is the time
+		// from the caller's turn to the full reply text, first_audio_ms to the first sound they hear.
+		log.Printf("[session %s] turn timing: reply_ms=%d first_audio_ms=%d streamed=%d",
+			s.callID, replyMs, firstAudio.Sub(started).Milliseconds(), streamed)
 		// Test-only timeline: from the end of the caller's turn to the reply text, then to its first audio.
 		s.sendTestEvent("cb_timing", map[string]any{
 			"wait_ms":        turnDebounce.Milliseconds(),

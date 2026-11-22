@@ -51,9 +51,19 @@ def _split_reasoning(text: str) -> tuple[str, str]:
     return "".join(visible), ""
 
 
+# The first words of a reply decide how fast the agent feels. A long first sentence
+# ("Sure, I can book that for you, which day works best?") need not wait for its
+# full stop: once a clause of at least FIRST_CLAUSE_MIN_CHARS ends in a comma, it is
+# spoken on its own. Later sentences are cut only at sentence ends, so speech keeps
+# its natural rhythm after the start.
+_CLAUSE_BREAKS = ",;:،"
+FIRST_CLAUSE_MIN_CHARS = 40
+
+
 class SentenceStreamer:
     def __init__(self) -> None:
         self._raw = ""
+        self._emitted = False
 
     def feed(self, delta: str) -> list[str]:
         self._raw += delta
@@ -61,16 +71,24 @@ class SentenceStreamer:
         sentences: list[str] = []
         start = 0
         for i, ch in enumerate(visible):
-            if ch not in _TERMINATORS:
+            first_clause = (
+                not self._emitted
+                and not sentences
+                and ch in _CLAUSE_BREAKS
+                and i + 1 - start >= FIRST_CLAUSE_MIN_CHARS
+            )
+            if ch not in _TERMINATORS and not first_clause:
                 continue
             following = visible[i + 1] if i + 1 < len(visible) else None
             if following is None or not following.isspace():
-                continue  # "3.5", or the last char so far: wait for more text
+                continue  # "3.5", "1,000", or the last char so far: wait for more text
             cleaned = clean_for_speech(visible[start : i + 1])
             if cleaned:
                 sentences.append(cleaned)
             start = i + 1
         self._raw = visible[start:] + held
+        if sentences:
+            self._emitted = True
         return sentences
 
     def flush(self) -> list[str]:
