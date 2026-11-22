@@ -1103,15 +1103,12 @@ async def test_usage_endpoint_and_pricing_plan_crud(client: AsyncClient) -> None
     assert (
         await client.delete(f"/api/v1/platform/pricing-plans/{plan_id}", headers=h)
     ).status_code == 204
-    event = await client.post(
-        "/api/v1/platform/usage/events", headers=h, json={"metric": "sms", "quantity": 3}
-    )
-    assert event.status_code == 201
+    # A workspace cannot write its own usage: a negative SMS row would lift the limit its plan sets.
     assert (
         await client.post(
-            "/api/v1/platform/usage/events", headers=h, json={"metric": "x", "quantity": 1}
+            "/api/v1/platform/usage/events", headers=h, json={"metric": "sms", "quantity": -500}
         )
-    ).status_code == 422
+    ).status_code == 403
 
 
 async def test_super_admin_access_and_tenant_status(

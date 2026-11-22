@@ -4,7 +4,7 @@ import uuid
 from datetime import UTC, datetime
 
 from app.core.audit import log_audit_event
-from app.core.deps import RequestContext, get_db, require_permission
+from app.core.deps import RequestContext, get_db, require_permission, require_platform_admin
 from app.core.exceptions import NotFoundError
 from app.core.permissions import Permissions
 from app.schemas.platform import (
@@ -73,11 +73,12 @@ async def list_usage_events(
 @router.post("/usage/events", response_model=UsageEventRead, status_code=status.HTTP_201_CREATED)
 async def record_usage_event(
     payload: UsageEventCreate,
-    ctx: RequestContext = Depends(require_permission(Permissions.BILLING_MANAGE)),
+    ctx: RequestContext = Depends(require_platform_admin),
     db: AsyncSession = Depends(get_db),
 ) -> UsageEvent:
     """Record SMS / storage usage, or an adjustment to any metric (negative
-    quantities allowed)."""
+    quantities allowed). Platform admins only: SMS and WhatsApp limits and overage
+    invoices add these rows up, so a workspace must not write its own."""
     event = UsageEvent(
         tenant_id=ctx.tenant_id,
         metric=payload.metric,
