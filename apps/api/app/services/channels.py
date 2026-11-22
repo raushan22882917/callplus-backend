@@ -877,10 +877,7 @@ async def mark_conversation_read(db: AsyncSession, conversation: Conversation) -
 
 def webhook_urls(public_key_by_channel: dict[str, str | None]) -> dict[str, str]:
     base = f"{get_settings().public_base_url}/api/v1/channels"
-    urls = {
-        "sms": f"{base}/sms/webhook",
-        "voicemail": f"{base}/voicemail/recording",
-    }
+    urls: dict[str, str] = {}
     if public_key_by_channel.get("email"):
         urls["email"] = f"{base}/email/webhook/{public_key_by_channel['email']}"
     if public_key_by_channel.get("web_form"):

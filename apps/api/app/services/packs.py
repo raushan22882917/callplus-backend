@@ -379,6 +379,5 @@ h1{{font-size:20px;margin:0 0 4px}}table{{width:100%;border-collapse:collapse;ma
 <table><tr><th>Description</th><th class=r>Amount</th></tr>{lines}
 <tr><td>Taxable value</td><td class=r>{money(purchase.amount_paise)}</td></tr>{tax_rows}
 <tr class=tot><td>Total paid</td><td class=r>{money(purchase.total_paise)}</td></tr></table>
-{wallet._paypal_collected(purchase)}
 <p class=muted>Payment {e(purchase.provider_payment_id or '')}. Each pack is valid for {purchase.period_days} days from the day it starts. Unused allowance does not carry over.</p>
 </body></html>"""

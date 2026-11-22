@@ -120,7 +120,7 @@ Per AI minute, at ₹94 = $1 (`scripts/cost_model.py`):
 
 | Part | Inbound | Outbound |
 |---|---|---|
-| Twilio carrier | 0.71 | 4.66 |
+| Platform carrier line (historic, no longer used) | 0.71 | 4.66 |
 | Media stream buffer | 0.35 | 0.35 |
 | Sarvam speech to text | 0.49 | 0.49 |
 | Sarvam text to speech (Bulbul v3, ₹3 per 1,000 characters) | 1.20 | 1.20 |
@@ -138,7 +138,7 @@ These are marked ASSUMPTION in the cost model. Measure them from real usage and 
 1. **Exchange rate.** Carrier and number costs are in dollars. The worst-case cushion on the Call pack is only about ₹35,
    and each ₹1 the rupee weakens adds about ₹16 to a full, all-outbound Call pack. A fall of about ₹2 erases the cushion.
    At ₹88 the same pack earned 2% worst case at ₹2,099. Rerun the model whenever the rate moves.
-2. **Inbound carrier cost.** Twilio does not list its India inbound rate. We use about $0.0075 a minute.
+2. **Inbound carrier cost.** The old platform carrier did not list its India inbound rate. We used about $0.0075 a minute.
 3. **60% of minutes are inbound.** An outbound-heavy customer costs more.
 4. **400 characters spoken per minute** and **4 conversation turns a minute.**
 5. **Phone number rent of about $2 a month each.**
@@ -158,7 +158,7 @@ These are marked ASSUMPTION in the cost model. Measure them from real usage and 
 
 - AI voice platforms: [Morph LLM comparison](https://www.morphllm.com/best-ai-voice-agent-platforms), [Famulor, 10 platforms per minute](https://www.famulor.io/blog/ai-voice-agent-pricing-2026-what-10-platforms-actually-cost-per-minute)
 - India voice pricing: [Ecorpit](https://ecorpit.com/ecorpit-ai-voice-agent-development-service-india-2026/), [Ringg](https://www.ringg.ai/ai-voice-agent-pricing), [CallMissed](https://www.callmissed.com/blog/indian-language-voice-ai-agents-affordable-picks)
-- Our suppliers: [Sarvam voice agents](https://docs.sarvam.ai/voice-agents/pricing), [Sarvam API pricing](https://docs.sarvam.ai/api/getting-started/pricing), [Twilio India voice](https://www.twilio.com/en-us/voice/pricing/in)
+- Our suppliers: [Sarvam voice agents](https://docs.sarvam.ai/voice-agents/pricing), [Sarvam API pricing](https://docs.sarvam.ai/api/getting-started/pricing)
 - WhatsApp: [Meta pricing](https://developers.facebook.com/documentation/business-messaging/whatsapp/pricing), [AiSensy](https://m.aisensy.com/blog/whatsapp-api-new-pricing/), [MyOperator guide](https://myoperator.com/blog/whatsapp-business-api-pricing-india-2026), [WATI pricing audit](https://codingclave.com/blog/wati-pricing-india-2026), [BSP comparison](https://go4whatsup.com/blog/aisensy-vs-wati-vs-interakt-pricing-showdown-2026/)
 - SMS: [MessageCentral A2P SMS India](https://www.messagecentral.com/en-in/blog/a2p-sms-pricing-india), [mTalkz](https://www.mtalkz.com/blog/bulk-sms-pricing)
 - Email: [Dupple email services](https://dupple.com/learn/best-transactional-email-services), [MakerKit email providers](https://makerkit.dev/blog/saas/best-transactional-email-provider-saas), [Mailchimp](https://tinycommand.com/blogs/mailchimp-pricing-explained), [Brevo](https://dev.to/techsifted/brevo-pricing-2026-every-plan-explained-with-the-hidden-costs-4oe3), [Resend](https://www.withorb.com/pricing-atlas/resend), [Amazon SES](https://www.usecarly.com/blog/amazon-ses-pricing/), [SendGrid](https://www.usecarly.com/blog/sendgrid-pricing/), [Postmark](https://automationatlas.io/answers/postmark-pricing-explained-2026/), [MailerLite](https://sendx.io/blog/mailerlite-pricing), [Zoho Campaigns India](https://itforsme.in/pricing/zoho-campaigns-india)

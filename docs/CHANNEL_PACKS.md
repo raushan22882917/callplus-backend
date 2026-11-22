@@ -20,12 +20,11 @@ marketing message) still earns a margin. At full use the margins are 29% (Call),
 ## How a workspace buys
 
 1. `GET /api/v1/packs/catalogue`: the packs, the bundle, GST for the workspace's state, and whether it may buy.
-2. `POST /api/v1/packs/purchases` with `{"items": ["call", "whatsapp"], "provider": "razorpay" | "paypal",
+2. `POST /api/v1/packs/purchases` with `{"items": ["call", "whatsapp"], "provider": "razorpay",
    "billing_name", "gstin"?, "state_code"?}`. Pick one pack, two, or all three (all three is priced as the bundle).
    There is no amount in the request. The reply has the order for the browser to pay.
 3. Razorpay: the browser calls `POST /packs/purchases/{id}/verify` with the payment id and signature.
-   PayPal: `POST /packs/purchases/{id}/capture`, or `POST /packs/paypal/capture` with the order id after the redirect.
-   Both providers' webhooks apply the purchase if the browser never comes back.
+   Razorpay's webhook applies the purchase if the browser never comes back.
 4. `GET /packs` shows what is held, when each pack ends and how much is used. `GET /packs/purchases` lists payments
    and `GET /packs/purchases/{id}/invoice` is the GST tax invoice (series `CPK/<financial year>/<number>`).
 
@@ -45,8 +44,7 @@ allowance to the same window. A pack that has ended allows nothing until it is b
 ## Why it is safe
 
 * **Prices come from the server.** The request names packs only. Extra fields such as an amount are ignored.
-* **Nothing is granted before payment is proved.** Razorpay's checkout signature or a verified webhook, or a PayPal
-  capture of exactly the dollars quoted, and the amount paid must equal the order total to the paisa.
+* **Nothing is granted before payment is proved.** Razorpay's checkout signature or a verified webhook, and the amount paid must equal the order total to the paisa.
 * **Applied once.** The purchase row and the workspace row are locked, and a paid purchase is never applied again,
   so a double click, a retry or a webhook after the browser changes nothing.
 * **Only your own orders.** Every route is scoped to the caller's workspace and needs the billing permission.

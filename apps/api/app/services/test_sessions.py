@@ -50,7 +50,7 @@ async def delete(sid: str) -> None:
 
 
 def browser_ws_url(sid: str, token: str) -> str:
-    """The gateway's browser-test endpoint, next to its Twilio one."""
+    """The gateway's browser-test endpoint, next to its Twilio-style media-stream one."""
     base = get_settings().realtime_ws_url
     base = base.rsplit("/ws/", 1)[0] if "/ws/" in base else base.rstrip("/")
     return f"{base}/ws/browser-test?session={sid}&token={token}"

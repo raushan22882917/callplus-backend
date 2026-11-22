@@ -313,7 +313,7 @@ async def test_retention_selection_and_purge(db_session: AsyncSession) -> None:
             direction=CallDirection.INBOUND,
             status=CallStatus.COMPLETED,
             ended_at=ended,
-            recording_url="https://api.twilio.com/rec.mp3",
+            recording_url="https://recordings.exotel.com/rec.mp3",
         )
         db_session.add(call)
         await db_session.flush()

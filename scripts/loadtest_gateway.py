@@ -1,7 +1,7 @@
 """Probe how many simultaneous calls the realtime gateway will hold.
 
-It opens N WebSocket connections to /ws/twilio, speaks the Twilio Media Streams opening
-("connected", "start") and streams 20 ms frames of μ-law silence on each, for as long as you ask.
+It opens N WebSocket connections to /ws/twilio, speaks the Twilio-style media-stream protocol
+opening ("connected", "start") and streams 20 ms frames of μ-law silence on each, for as long as you ask.
 It counts connections that were accepted, turned away (503), or dropped, and prints the gateway's
 /statz numbers and this machine's own limits. It does not place real calls and it does not use any
 voice provider, so it measures the gateway's sockets, memory and CPU, not the AI turn path.

@@ -8,18 +8,13 @@ when the caller doesn't name one.
 
 import uuid
 
-from app.core.config import get_settings
-from app.integrations.credentials import SharedAccountError, get_twilio_credentials, require_own_twilio
-from app.integrations.twilio_client import TwilioClientError, place_outbound_call
 from app.services import exotel
 from app.services.cost_controls import SpendGuardError, guard_outbound
 from app.services.customer_lookup import find_or_create_customer_by_phone
 from app.services.telephony_plus import check_outbound_allowed
-from app.services.voicemail_detection import amd_callback_for_agent
 from app.workflows.dispatch import enqueue_workflow_trigger
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from twilio.base.exceptions import TwilioException
 
 from packages.database.models import (
     AgentStatus,
@@ -103,7 +98,7 @@ async def place_ai_outbound_call(
     mission: dict | None = None,
 ) -> Call:
     """Commits and returns the created Call row. Raises OutboundCallError
-    for anything the caller can fix (ambiguous agent/number, Twilio
+    for anything the caller can fix (ambiguous agent/number, Exotel
     rejecting the call) — never raised for a platform bug, which surfaces
     as an ordinary unhandled exception instead."""
     resolved_agent_id, resolved_from_number = await _resolve_agent_and_number(
@@ -115,6 +110,10 @@ async def place_ai_outbound_call(
 
     decision = await check_outbound_allowed(db, tenant_id, to_number)
     if not decision.allowed:
+        if decision.reason == "not_india":
+            raise OutboundCallError(
+                f"{to_number} cannot be called: CallPlus places calls to Indian numbers (+91) only."
+            )
         raise OutboundCallError(
             f"{to_number} cannot be called: it is on this tenant's "
             + ("blocklist" if decision.reason == "blocked" else "do-not-disturb registry")
@@ -139,26 +138,9 @@ async def place_ai_outbound_call(
     db.add(call)
     await db.flush()
 
-    settings = get_settings()
-    voice_webhook_url = (
-        f"{settings.public_base_url}/api/v1/webhooks/telephony/twilio/voice?call_id={call.id}"
-    )
-    status_callback_url = f"{settings.public_base_url}/api/v1/webhooks/telephony/twilio/status"
     try:
-        if await exotel.is_exotel_number(db, tenant_id, resolved_from_number):
-            call_sid = await exotel.place_outbound_call(db, call)
-        else:
-            await require_own_twilio(db, tenant_id)
-            credentials = await get_twilio_credentials(db, tenant_id)
-            call_sid = place_outbound_call(
-                to=to_number,
-                from_=resolved_from_number,
-                voice_webhook_url=voice_webhook_url,
-                status_callback_url=status_callback_url,
-                credentials=credentials,
-                amd_callback_url=await amd_callback_for_agent(db, resolved_agent_id),
-            )
-    except (TwilioClientError, TwilioException, exotel.ExotelError, SharedAccountError) as exc:
+        call_sid = await exotel.place_outbound_call(db, call)
+    except exotel.ExotelError as exc:
         raise OutboundCallError(str(exc)) from exc
 
     call.provider_call_sid = call_sid

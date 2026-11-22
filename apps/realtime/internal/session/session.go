@@ -6,7 +6,6 @@
 package session
 
 import (
-	"callcenter/realtime/internal/elevenlabs"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -70,7 +69,6 @@ type Session struct {
 	callConfig       *backend.CallConfig
 	stt              sttStream
 	tts              *sarvam.TTSClient
-	eleven           *elevenlabs.Client  // set when this agent speaks with ElevenLabs instead of Sarvam
 	cloneTTS         *sarvam.CloneClient // set when this agent speaks with a Sarvam cloned voice
 	ttsMu            sync.Mutex
 	ttsSockets       map[string]*sarvam.TTSSocket // persistent TTS connection per language
@@ -259,14 +257,11 @@ func (s *Session) handleStart(start *twilio.StartPayload) bool {
 		}
 	}
 	s.callConfig = callConfig
-	s.language = language
-	s.voice = callConfig.Voice
+	s.language = indianLanguage(language)
+	s.voice = sarvamVoice(callConfig)
 	s.tts = sarvam.NewTTSClient(sarvamAPIKey)
 	s.sarvamKey = sarvamAPIKey
-	if callConfig.TTSProvider == "elevenlabs" && callConfig.TTSAPIKey != "" {
-		s.eleven = elevenlabs.NewClient(callConfig.TTSAPIKey, callConfig.TTSModel)
-	}
-	if s.eleven == nil && sarvam.IsCloneVoice(callConfig.Voice) {
+	if sarvam.IsCloneVoice(s.voice) {
 		// A cloned voice is reached with the key of the account it was made on, which the API sends as the TTS key.
 		cloneKey := callConfig.TTSAPIKey
 		if cloneKey == "" {
@@ -274,7 +269,7 @@ func (s *Session) handleStart(start *twilio.StartPayload) bool {
 		}
 		s.cloneTTS = sarvam.NewCloneClient(cloneKey)
 	}
-	if s.cfg.TTSWebSocket && s.eleven == nil && s.cloneTTS == nil {
+	if s.cfg.TTSWebSocket && s.cloneTTS == nil {
 		// Open the speech connection now, while the greeting is being prepared, so
 		// the first sentence of every reply skips the connect cost.
 		go s.warmTTS()

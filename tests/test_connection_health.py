@@ -9,9 +9,17 @@ from app.services import connection_health as health
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from packages.database.models import Integration, IntegrationCredential, IntegrationStatus, Tenant, WhatsAppAccount
-from tests.test_oauth import seed_connection
+from packages.database.models import (
+    Integration,
+    IntegrationCredential,
+    IntegrationStatus,
+    Tenant,
+    WhatsAppAccount,
+)
 from tests.test_integrations import _auth, _signup
+from tests.test_oauth import seed_connection
+
+EXOTEL = {"account_sid": "acme1", "api_key": "k", "api_token": "t", "subdomain": "api.exotel.com"}
 
 
 @pytest.fixture(autouse=True)
@@ -46,8 +54,8 @@ def _by_id(payload: dict) -> dict[str, dict]:
 def test_a_refusal_is_failed_and_an_unreachable_provider_is_only_unknown() -> None:
     assert health.classify("Sarvam refused this API key. Copy it again.")[0] == health.FAILED
     assert health.classify("We could not reach Sarvam. Try again in a moment.")[0] == health.UNKNOWN
-    assert health.classify("Could not reach ElevenLabs: timeout")[0] == health.UNKNOWN
-    assert health.classify("We could not check your Twilio account right now.")[0] == health.UNKNOWN
+    assert health.classify("Could not reach Deepgram: timeout")[0] == health.UNKNOWN
+    assert health.classify("We could not check your Exotel account right now.")[0] == health.UNKNOWN
 
 
 # ---- the checks -----------------------------------------------------------------------------------------
@@ -75,19 +83,38 @@ async def test_a_saved_key_is_working_only_if_the_provider_accepts_it_now(db_ses
     assert result["sarvam"]["state"] == health.FAILED and "refused" in result["sarvam"]["message"]
 
 
-async def test_twilio_is_checked_with_the_workspaces_own_account_and_a_suspended_one_fails(db_session: AsyncSession, monkeypatch) -> None:
+async def test_an_old_elevenlabs_connection_is_not_checked_any_more(db_session: AsyncSession) -> None:
+    """ElevenLabs was removed; a workspace that connected it earlier still gets an answer, without that row."""
     tenant_id = await _tenant(db_session)
-    await _integration(db_session, tenant_id, "twilio", "tok", {"account_sid": "ACabc"})
+    await _integration(db_session, tenant_id, "elevenlabs", "xi-old")
+    result = _by_id(await health.check_all(db_session, tenant_id))
+    assert "elevenlabs" not in result
+
+
+async def test_exotel_is_checked_with_the_workspaces_own_account_and_a_refusal_fails(db_session: AsyncSession, monkeypatch) -> None:
+    from app.services import exotel
+
+    tenant_id = await _tenant(db_session)
+    await _integration(
+        db_session, tenant_id, "exotel", '{"api_key": "k", "api_token": "t"}',
+        {"account_sid": "acme1", "subdomain": "api.exotel.com"},
+    )
     calls: list[tuple[str, str]] = []
 
-    def check(creds):
-        calls.append((creds.account_sid, creds.auth_token))
-        return False, "Your Twilio account is suspended or closed."
+    async def check(*, subdomain, account_sid, api_key, api_token):
+        calls.append((account_sid, api_key))
+        raise exotel.ExotelError("Exotel did not accept this API key and token.")
 
-    monkeypatch.setattr(health, "check_account", check)
+    monkeypatch.setattr(exotel, "check_credentials", check)
     result = _by_id(await health.check_all(db_session, tenant_id))
-    assert calls == [("ACabc", "tok")]
-    assert result["twilio"]["state"] == health.FAILED
+    assert calls == [("acme1", "k")]
+    assert result["exotel"]["state"] == health.FAILED
+
+
+async def test_an_old_twilio_connection_is_not_checked_or_shown(db_session: AsyncSession) -> None:
+    tenant_id = await _tenant(db_session)
+    await _integration(db_session, tenant_id, "twilio", "tok", {"account_sid": "ACabc"})
+    assert (await health.check_all(db_session, tenant_id))["results"] == []
 
 
 async def test_nothing_is_reported_for_services_the_workspace_has_not_connected(db_session: AsyncSession) -> None:
@@ -98,16 +125,18 @@ async def test_nothing_is_reported_for_services_the_workspace_has_not_connected(
 async def test_one_check_blowing_up_does_not_hide_the_others(db_session: AsyncSession, monkeypatch) -> None:
     tenant_id = await _tenant(db_session)
     await _integration(db_session, tenant_id, "sarvam", "sk")
-    await _integration(db_session, tenant_id, "twilio", "tok", {"account_sid": "ACabc"})
+    await _integration(
+        db_session, tenant_id, "exotel", '{"api_key": "k", "api_token": "t"}',
+        {"account_sid": "acme1", "subdomain": "api.exotel.com"},
+    )
 
     async def boom(key: str) -> None:
         raise RuntimeError("kaboom")
 
     monkeypatch.setattr(sarvam_client, "check_api_key", boom)
-    monkeypatch.setattr(health, "check_account", lambda creds: (True, "Twilio accepted these details."))
     result = _by_id(await health.check_all(db_session, tenant_id))
     assert result["sarvam"]["state"] == health.UNKNOWN and "kaboom" not in result["sarvam"]["message"]
-    assert result["twilio"]["state"] == health.WORKING
+    assert result["exotel"]["state"] == health.WORKING
 
 
 async def test_a_slow_provider_is_unknown_not_failed(db_session: AsyncSession, monkeypatch) -> None:
@@ -212,21 +241,19 @@ async def test_check_again_works_once_the_short_wait_is_over(db_session: AsyncSe
 
 async def test_the_route_needs_sign_in_and_only_shows_this_workspaces_connections(client: AsyncClient, monkeypatch) -> None:
     assert (await client.get("/api/v1/integrations/health")).status_code == 401
-    monkeypatch.setattr(health, "check_account", lambda creds: (True, "ok"))
     tokens = await _signup(client, slug="health-a", email="a@health-demo.example.com")
     other = await _signup(client, slug="health-b", email="b@health-demo.example.com")
-    saved = await client.post("/api/v1/integrations/twilio", headers=_auth(tokens), json={"account_sid": "ACa", "auth_token": "t"})
+    saved = await client.post("/api/v1/integrations/exotel", headers=_auth(tokens), json=EXOTEL)
     assert saved.status_code == 201, saved.text
     mine = (await client.get("/api/v1/integrations/health", headers=_auth(tokens))).json()
     theirs = (await client.get("/api/v1/integrations/health", headers=_auth(other))).json()
-    assert [r["id"] for r in mine["results"]] == ["twilio"] and mine["results"][0]["state"] == "working"
+    assert [r["id"] for r in mine["results"]] == ["exotel"] and mine["results"][0]["state"] == "working"
     assert theirs["results"] == []
 
 
 async def test_disconnecting_clears_the_kept_answer_so_the_page_cannot_show_a_stale_connection(client: AsyncClient, monkeypatch) -> None:
-    monkeypatch.setattr(health, "check_account", lambda creds: (True, "ok"))
     tokens = await _signup(client, slug="health-c", email="c@health-demo.example.com")
-    await client.post("/api/v1/integrations/twilio", headers=_auth(tokens), json={"account_sid": "ACc", "auth_token": "t"})
+    await client.post("/api/v1/integrations/exotel", headers=_auth(tokens), json=EXOTEL)
     assert len((await client.get("/api/v1/integrations/health", headers=_auth(tokens))).json()["results"]) == 1
-    assert (await client.delete("/api/v1/integrations/twilio", headers=_auth(tokens))).status_code == 204
+    assert (await client.delete("/api/v1/integrations/exotel", headers=_auth(tokens))).status_code == 204
     assert (await client.get("/api/v1/integrations/health", headers=_auth(tokens))).json()["results"] == []

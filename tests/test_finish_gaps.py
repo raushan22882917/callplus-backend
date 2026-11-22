@@ -105,7 +105,7 @@ async def test_a_pending_invoice_is_paid_only_when_the_workspace_confirms_razorp
     opened = await client.post(f"/api/v1/billing/invoices/{invoice_id}/checkout", headers=auth)
     assert opened.status_code == 200, opened.text
     assert opened.json()["order_id"] == "order_test_1"
-    assert opened.json()["paypal_order_id"] is None
+    assert "paypal_order_id" not in opened.json()
 
     paid = await client.post(
         f"/api/v1/billing/invoices/{invoice_id}/confirm", headers=auth,

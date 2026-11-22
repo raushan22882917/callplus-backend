@@ -347,7 +347,7 @@ async def test_when_the_daily_limit_is_reached_a_person_is_asked_to_call_instead
         assert lead.consent_call and lead.call_status == "requested"
 
 
-@pytest.mark.parametrize("error, status", [("+91 cannot be called: it is on this tenant's blocklist", "blocked"), ("Twilio could not reach it", "failed")])
+@pytest.mark.parametrize("error, status", [("+91 cannot be called: it is on this tenant's blocklist", "blocked"), ("Exotel could not reach it", "failed")])
 async def test_a_call_that_cannot_be_placed_is_recorded_and_handed_to_staff(client: AsyncClient, monkeypatch, error, status):
     async def refuse(db, tenant_id, **kw):
         raise OutboundCallError(error)
@@ -357,7 +357,7 @@ async def test_a_call_that_cannot_be_placed_is_recorded_and_handed_to_staff(clie
     key = await _channel(client, auth)
     resp = await _post(client, key, "call-request", {"session_token": await _session(client, key), "consent": True})
     assert resp.status_code == 200 and resp.json()["status"] == "queued"
-    assert "blocklist" not in resp.text and "Twilio" not in resp.text  # nothing internal leaks to a visitor
+    assert "blocklist" not in resp.text and "Exotel" not in resp.text  # nothing internal leaks to a visitor
     async with session_scope() as db:
         lead = (await db.execute(select(WidgetLead))).scalar_one()
         assert lead.call_status == status and lead.last_call_error == error and lead.consent_call

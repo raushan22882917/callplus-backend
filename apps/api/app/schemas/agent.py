@@ -2,7 +2,8 @@ import uuid
 from datetime import datetime
 from typing import Literal
 
-from app.integrations.providers import ALL_LANGUAGES
+from app.integrations.providers import language_ok
+from app.integrations.sarvam import SARVAM_LANGUAGES
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from packages.database.models import AgentStatus
@@ -14,7 +15,8 @@ class AIAgentCreate(BaseModel):
     language: str = "en-IN"
     voice: str | None = None
     stt_provider: Literal["sarvam", "deepgram"] = "sarvam"
-    tts_provider: Literal["sarvam", "elevenlabs"] = "sarvam"
+    # Sarvam is the only voice; the field stays so clients that send it keep working.
+    tts_provider: Literal["sarvam"] = "sarvam"
     greeting: str | None = None
     system_prompt: str = (
         "You are a helpful AI assistant for this business. Use the available "
@@ -35,8 +37,8 @@ class AIAgentCreate(BaseModel):
     @field_validator("language")
     @classmethod
     def _supported_language(cls, value: str | None) -> str | None:
-        if value is not None and value not in ALL_LANGUAGES:
-            raise ValueError(f"language must be one of: {', '.join(ALL_LANGUAGES)}")
+        if value is not None and not language_ok(value):
+            raise ValueError(f"language must be one of: {', '.join(SARVAM_LANGUAGES)}")
         return value
 
 
@@ -47,7 +49,7 @@ class AIAgentUpdate(BaseModel):
     language: str | None = None
     voice: str | None = None
     stt_provider: Literal["sarvam", "deepgram"] | None = None
-    tts_provider: Literal["sarvam", "elevenlabs"] | None = None
+    tts_provider: Literal["sarvam"] | None = None  # sending "sarvam" moves an old ElevenLabs agent to Sarvam
     greeting: str | None = None
     system_prompt: str | None = None
     max_call_duration_seconds: int | None = Field(default=None, ge=10, le=3600)
@@ -62,8 +64,8 @@ class AIAgentUpdate(BaseModel):
     @field_validator("language")
     @classmethod
     def _supported_language(cls, value: str | None) -> str | None:
-        if value is not None and value not in ALL_LANGUAGES:
-            raise ValueError(f"language must be one of: {', '.join(ALL_LANGUAGES)}")
+        if value is not None and not language_ok(value):
+            raise ValueError(f"language must be one of: {', '.join(SARVAM_LANGUAGES)}")
         return value
 
 
@@ -110,8 +112,8 @@ class AIAgentToolRead(BaseModel):
 class PhoneNumberCreate(BaseModel):
     e164_number: str = Field(min_length=8, max_length=20, pattern=r"^\+[1-9]\d{6,18}$")
     ai_agent_id: uuid.UUID | None = None
-    # Which carrier the number is with. Calls to an "exotel" number arrive through Exotel's stream.
-    provider: Literal["twilio", "exotel"] = "twilio"
+    # The carrier the number is with: every number is an ExoPhone, reached through Exotel's stream.
+    provider: Literal["exotel"] = "exotel"
 
 
 class PhoneNumberUpdate(BaseModel):
@@ -129,18 +131,6 @@ class PhoneNumberRead(BaseModel):
     provider: str
     ai_agent_id: uuid.UUID | None
     created_at: datetime
-
-
-class AvailableNumber(BaseModel):
-    phone_number: str
-    friendly_name: str
-    locality: str | None
-    region: str | None
-
-
-class PhoneNumberProvision(BaseModel):
-    phone_number: str = Field(min_length=8, max_length=20, pattern=r"^\+[1-9]\d{6,18}$")
-    ai_agent_id: uuid.UUID | None = None
 
 
 # --- Flow Studio (visual editor over AIAgent.system_prompt) ---

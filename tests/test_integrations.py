@@ -1,8 +1,7 @@
 import uuid
 
-import pytest
 from app.core.config import get_settings
-from app.integrations.credentials import SharedAccountError, get_sarvam_api_key, require_own_twilio
+from app.integrations.credentials import get_sarvam_api_key
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -40,37 +39,53 @@ async def test_the_platform_sarvam_key_is_used_only_when_the_platform_switches_i
     # Setting SARVAM_API_KEY is the platform switching CallPlus's Sarvam account on for workspaces.
     monkeypatch.setattr(get_settings(), "sarvam_api_key", "platform-key")
     assert await get_sarvam_api_key(db_session, tenant.id) == "platform-key"
-    monkeypatch.setattr(get_settings(), "twilio_account_sid", "ACplatform")
-    monkeypatch.setattr(get_settings(), "twilio_auth_token", "platform-token")
-    with pytest.raises(SharedAccountError):
-        await require_own_twilio(db_session, tenant.id)
 
 
-async def test_connect_twilio_then_credentials_resolve_to_tenants_own(client: AsyncClient) -> None:
-    tokens = await _signup(client, slug="byo-twilio-co", email="owner@byotwilio.com")
+async def test_an_old_twilio_connection_and_number_still_list_and_can_be_removed(
+    client: AsyncClient, db_session: AsyncSession
+) -> None:
+    """Twilio was removed. Workspaces that connected it keep their rows; nothing may crash on them."""
+    from app.core.crypto import encrypt_secret
+    from sqlalchemy import select
 
-    connect_resp = await client.post(
-        "/api/v1/integrations/twilio",
-        headers=_auth(tokens),
-        json={
-            "account_sid": "ACtenantowned000000000000000000",
-            "auth_token": "tenant-secret-token",
-        },
+    from packages.database.models import (
+        Integration,
+        IntegrationCredential,
+        IntegrationStatus,
+        PhoneNumber,
     )
-    assert connect_resp.status_code == 201, connect_resp.text
-    body = connect_resp.json()
-    assert body["provider"] == "twilio"
-    assert body["config"]["account_sid"] == "ACtenantowned000000000000000000"
-    assert "auth_token" not in body  # never echo the secret back
 
-    list_resp = await client.get("/api/v1/integrations", headers=_auth(tokens))
-    assert len(list_resp.json()) == 1
+    tokens = await _signup(client, slug="old-twilio-co", email="owner@oldtwilio.com")
+    tenant_id = (
+        await db_session.execute(select(Tenant.id).where(Tenant.slug == "old-twilio-co"))
+    ).scalar_one()
+    integration = Integration(
+        tenant_id=tenant_id,
+        provider="twilio",
+        status=IntegrationStatus.CONNECTED,
+        config={"account_sid": "ACold"},
+    )
+    db_session.add(integration)
+    await db_session.flush()
+    db_session.add(
+        IntegrationCredential(
+            tenant_id=tenant_id, integration_id=integration.id, encrypted_secret=encrypt_secret("tok")
+        )
+    )
+    db_session.add(PhoneNumber(tenant_id=tenant_id, e164_number="+15550001111", provider="twilio"))
+    await db_session.commit()
 
-    disconnect_resp = await client.delete("/api/v1/integrations/twilio", headers=_auth(tokens))
-    assert disconnect_resp.status_code == 204
+    listed = await client.get("/api/v1/integrations", headers=_auth(tokens))
+    assert listed.status_code == 200 and [i["provider"] for i in listed.json()] == ["twilio"]
+    numbers = await client.get("/api/v1/phone-numbers", headers=_auth(tokens))
+    assert numbers.status_code == 200 and numbers.json()[0]["provider"] == "twilio"
+    health = await client.get("/api/v1/integrations/health", headers=_auth(tokens))
+    assert health.status_code == 200
+    setup = await client.get("/api/v1/integrations/setup", headers=_auth(tokens))
+    assert setup.status_code == 200 and setup.json()["ready_for_calls"] is False
 
-    list_after = await client.get("/api/v1/integrations", headers=_auth(tokens))
-    assert list_after.json() == []
+    assert (await client.delete("/api/v1/integrations/twilio", headers=_auth(tokens))).status_code == 204
+    assert (await client.get("/api/v1/integrations", headers=_auth(tokens))).json() == []
 
 
 async def test_connect_sarvam_key_is_tenant_isolated(client: AsyncClient) -> None:
@@ -86,22 +101,23 @@ async def test_connect_sarvam_key_is_tenant_isolated(client: AsyncClient) -> Non
     assert list_as_b.json() == []
 
 
-async def test_provision_phone_number_without_twilio_configured_fails_cleanly(
-    client: AsyncClient,
-) -> None:
-    settings = get_settings()
-    if settings.twilio_account_sid and settings.twilio_auth_token:
-        return  # a real Twilio account is configured — this would actually buy a number
+async def test_numbers_are_registered_from_exotel_and_never_bought_here(client: AsyncClient) -> None:
+    tokens = await _signup(client, slug="no-buy-co", email="owner@nobuy.com")
+    for method, path in (("GET", "/api/v1/phone-numbers/available"), ("POST", "/api/v1/phone-numbers/provision")):
+        resp = await client.request(method, path, headers=_auth(tokens), json={"phone_number": "+15551234567"} if method == "POST" else None)
+        assert resp.status_code in (404, 405, 422), (path, resp.status_code)
+        assert resp.status_code != 201
 
-    tokens = await _signup(client, slug="no-twilio-co", email="owner@notwilio.com")
-
-    resp = await client.post(
-        "/api/v1/phone-numbers/provision",
+    twilio = await client.post(
+        "/api/v1/phone-numbers",
         headers=_auth(tokens),
-        json={"phone_number": "+15551234567"},
+        json={"e164_number": "+15551234567", "provider": "twilio"},
     )
-    assert resp.status_code == 422
-    assert "Exotel" in resp.json()["detail"]
+    assert twilio.status_code == 422
+    no_exotel = await client.post(
+        "/api/v1/phone-numbers", headers=_auth(tokens), json={"e164_number": "+918012345678"}
+    )
+    assert no_exotel.status_code == 422 and "Exotel" in no_exotel.json()["detail"]
 
 
 async def test_setup_lists_what_the_workspace_still_has_to_connect(client):
@@ -113,13 +129,12 @@ async def test_setup_lists_what_the_workspace_still_has_to_connect(client):
     assert body["ready_for_calls"] is False
     assert {item["id"]: item["connected"] for item in body["items"]} == {
         "exotel": False,
-        "twilio": False,
         "sarvam": False,
         "whatsapp": False,
     }
     await client.post("/api/v1/integrations/sarvam", headers=headers, json={"api_key": "tenant-key"})
     after = (await client.get("/api/v1/integrations/included", headers=headers)).json()
-    assert after["sarvam"] is True and after["exotel"] is False and after["twilio"] is False
+    assert after["sarvam"] is True and after["exotel"] is False and "twilio" not in after
 
 
 async def test_included_services_need_a_signed_in_user(client):
@@ -139,34 +154,3 @@ async def _signup_for_included(client) -> str:
     )
     assert resp.status_code == 201, resp.text
     return resp.json()["access_token"]
-
-
-async def test_twilio_details_twilio_refuses_are_not_saved(
-    client: AsyncClient, monkeypatch
-) -> None:
-    tokens = await _signup(client, slug="twilio-check", email="owner@twilio-check.com")
-    monkeypatch.setattr(
-        "app.api.v1.integrations.check_account",
-        lambda *_a, **_k: (False, "Your Twilio account is suspended. Reactivate it."),
-    )
-    resp = await client.post(
-        "/api/v1/integrations/twilio",
-        headers=_auth(tokens),
-        json={"account_sid": "ACxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", "auth_token": "tok"},
-    )
-    assert resp.status_code == 422 and "suspended" in resp.json()["detail"]
-    listed = await client.get("/api/v1/integrations", headers=_auth(tokens))
-    assert [i for i in listed.json() if i["provider"] == "twilio"] == []
-
-
-async def test_twilio_status_reports_what_twilio_says(client: AsyncClient, monkeypatch) -> None:
-    tokens = await _signup(client, slug="twilio-check", email="owner@twilio-check.com")
-    monkeypatch.setattr(
-        "app.api.v1.integrations.check_account",
-        lambda *_a, **_k: (False, "Your Twilio account is closed."),
-    )
-    resp = await client.get("/api/v1/integrations/twilio/status", headers=_auth(tokens))
-    assert resp.status_code == 200 and resp.json() == {
-        "ok": False,
-        "message": "Your Twilio account is closed.",
-    }

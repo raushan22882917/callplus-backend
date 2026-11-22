@@ -13,7 +13,6 @@ import sys
 import uuid
 from pathlib import Path
 
-import pytest
 from alembic.config import Config
 from alembic.script import ScriptDirectory
 from app.main import app
@@ -119,7 +118,7 @@ async def test_the_migrated_database_matches_the_models_and_isolates_every_tenan
 PUBLIC = re.compile(
     r"^/api/v1/("
     r"auth/(signup|login|refresh|forgot-password|reset-password|sso|oauth)"
-    r"|channels/(sms/webhook|email/webhook|meta/webhook|forms|webchat|webcall|voicemail|click-to-call/bridge)"
+    r"|channels/(email/webhook|meta/webhook|forms|webchat|webcall)"
     r"|webhooks/"
     r"|privacy/public/"
     r"|payments/(webhook|razorpay)"
@@ -132,21 +131,6 @@ PUBLIC = re.compile(
 PUBLIC_EXACT = {"/api/v1/channels/webchat/widget.js", "/api/v1/channels/webchat/preview"}
 # Single sign-on: the sign-in flow itself, before anyone has a session.
 PUBLIC_SSO = re.compile(r"^/api/v1/platform/sso/\{tenant_slug\}/(status|login|callback)$")
-# Twilio calls these mid-call. They are public to the internet but must refuse anything not
-# signed by Twilio; the test below checks that they do, so this list cannot hide an open door.
-SIGNED_WEBHOOKS = {
-    ("POST", "/api/v1/telephony_plus/ivr/{menu_id}/digit"),
-    ("POST", "/api/v1/telephony_plus/queues/{queue_id}/wait"),
-    ("POST", "/api/v1/telephony_plus/queues/{queue_id}/result"),
-    ("POST", "/api/v1/telephony_plus/queues/{queue_id}/agent"),
-    ("POST", "/api/v1/telephony_plus/ring-groups/{group_id}/next"),
-    ("POST", "/api/v1/telephony_plus/park/wait"),
-    ("POST", "/api/v1/telephony_plus/park/{parked_id}/join"),
-    ("POST", "/api/v1/telephony_plus/bridge/{call_id}"),
-    ("POST", "/api/v1/workspace/webhooks/agent-leg"),
-}
-
-
 def _path(route_path: str) -> str:
     return re.sub(r"\{[^}]+\}", str(uuid.UUID(int=1)), route_path)
 
@@ -166,21 +150,7 @@ async def test_every_non_public_endpoint_refuses_anonymous_requests():
         for method, path in routes:
             if PUBLIC.match(path) or path in PUBLIC_EXACT or PUBLIC_SSO.match(path):
                 continue
-            if (method, path) in SIGNED_WEBHOOKS:
-                continue
             resp = await client.request(method, _path(path), json={} if method != "GET" else None)
             if resp.status_code not in (401, 403):
                 open_routes.append(f"{method} {path} -> {resp.status_code}")
     assert not open_routes, "endpoints reachable without signing in:\n" + "\n".join(open_routes)
-
-
-async def test_signed_webhooks_refuse_unsigned_requests_when_not_running_locally(monkeypatch):
-    """With no way to check a signature, a deployed server must say no, not skip the check."""
-    from app.core.config import get_settings
-
-    monkeypatch.setattr(type(get_settings()), "is_local", property(lambda self: False))
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        for method, path in sorted(SIGNED_WEBHOOKS):
-            resp = await client.request(method, _path(path), data={"CallSid": "CA1"})
-            assert resp.status_code in (403, 404), f"{method} {path} answered {resp.status_code} to an unsigned request"
-            assert resp.status_code != 200

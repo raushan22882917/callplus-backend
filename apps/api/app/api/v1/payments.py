@@ -1,11 +1,9 @@
-import json
 from datetime import UTC, datetime
 
 from app.core.audit import log_audit_event
 from app.core.deps import RequestContext, get_db, require_permission
 from app.core.permissions import Permissions
 from app.core.repository import TenantScopedRepository
-from app.integrations import paypal_client
 from app.integrations.razorpay_client import (
     RazorpayAPIError,
     create_payment_link,
@@ -31,7 +29,6 @@ from packages.database.models import (
     Subscription,
     SubscriptionStatus,
     Tenant,
-    PackPurchase,
     WalletTopup,
 )
 
@@ -134,112 +131,6 @@ async def razorpay_webhook(request: Request, db: AsyncSession = Depends(get_db))
 
     await db.commit()
     return {"status": "ok"}
-
-
-@router.post("/webhooks/payment/paypal")
-async def paypal_webhook(request: Request, db: AsyncSession = Depends(get_db)) -> dict:
-    raw = await request.body()
-    try:
-        event = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Invalid JSON") from exc
-    if not await paypal_client.verify_webhook(request.headers, event):
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "Invalid webhook signature")
-    kind = event.get("event_type")
-    resource = event.get("resource") or {}
-    if kind == "CHECKOUT.ORDER.APPROVED":
-        order_id = resource.get("id")
-        if order_id:
-            try:
-                order = await paypal_client.capture_order(order_id)
-            except paypal_client.PayPalAPIError as exc:
-                raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc)) from exc
-            await _credit_paypal_order(db, order)
-    elif kind == "PAYMENT.CAPTURE.COMPLETED":
-        await _credit_paypal_capture(db, resource)
-    await db.commit()
-    return {"status": "ok"}
-
-
-async def _credit_pack_paypal(db: AsyncSession, order_id: str, payment_id: str, purchase: PackPurchase) -> None:
-    applied = await pack_service.credit_paid_order(
-        db, order_id=order_id, payment_id=payment_id, paid_paise=purchase.total_paise, provider="paypal"
-    )
-    if applied is not None:
-        await log_audit_event(
-            db, tenant_id=applied.tenant_id, actor_user_id=None, action="pack.purchased",
-            resource_type="pack_purchase", resource_id=applied.id,
-            extra={"items": applied.items, "total_paise": applied.total_paise, "via": "paypal_webhook"},
-        )
-
-
-async def _credit_paypal_order(db: AsyncSession, order: dict) -> None:
-    order_id = order.get("id") or ""
-    topup = (
-        await db.execute(select(WalletTopup).where(WalletTopup.provider_order_id == order_id))
-    ).scalar_one_or_none()
-    if topup is None:
-        purchase = (
-            await db.execute(select(PackPurchase).where(PackPurchase.provider_order_id == order_id))
-        ).scalar_one_or_none()
-        if purchase is not None:
-            payment_id = paypal_client.capture_payment_id(
-                order, purchase.total_paise, expected_cents=purchase.charged_cents
-            )
-            if payment_id is not None:
-                await _credit_pack_paypal(db, order_id, payment_id, purchase)
-        return
-    payment_id = paypal_client.capture_payment_id(
-        order, topup.total_paise, expected_cents=topup.charged_cents
-    )
-    if payment_id is None:
-        return
-    if await wallet_service.credit_paid_order(
-        db,
-        order_id=order_id,
-        payment_id=payment_id,
-        paid_paise=topup.total_paise,
-        provider="paypal",
-    ):
-        await log_audit_event(
-            db, tenant_id=topup.tenant_id, actor_user_id=None, action="wallet.topped_up",
-            resource_type="wallet_topup", resource_id=topup.id,
-            extra={"amount_paise": topup.amount_paise, "via": "paypal_webhook"},
-        )
-
-
-async def _credit_paypal_capture(db: AsyncSession, resource: dict) -> None:
-    related = (resource.get("supplementary_data") or {}).get("related_ids") or {}
-    order_id = related.get("order_id")
-    payment_id = resource.get("id")
-    if not order_id or not payment_id:
-        return
-    topup = (
-        await db.execute(select(WalletTopup).where(WalletTopup.provider_order_id == order_id))
-    ).scalar_one_or_none()
-    if topup is None:
-        purchase = (
-            await db.execute(select(PackPurchase).where(PackPurchase.provider_order_id == order_id))
-        ).scalar_one_or_none()
-        if purchase is not None and paypal_client.amount_matches(
-            resource.get("amount") or {}, purchase.total_paise, expected_cents=purchase.charged_cents
-        ):
-            await _credit_pack_paypal(db, order_id, payment_id, purchase)
-        return
-    if not paypal_client.amount_matches(
-        resource.get("amount") or {},
-        topup.total_paise,
-        expected_cents=topup.charged_cents,
-    ):
-        return
-    if await wallet_service.credit_paid_order(
-        db, order_id=order_id, payment_id=payment_id, paid_paise=topup.total_paise, provider="paypal"
-    ):
-        await log_audit_event(
-            db, tenant_id=topup.tenant_id, actor_user_id=None, action="wallet.topped_up",
-            resource_type="wallet_topup", resource_id=topup.id,
-            extra={"amount_paise": topup.amount_paise, "via": "paypal_webhook"},
-        )
 
 
 async def _handle_pack_payment(db: AsyncSession, *, payment_entity: dict) -> None:

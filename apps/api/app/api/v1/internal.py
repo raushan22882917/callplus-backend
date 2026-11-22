@@ -9,21 +9,11 @@ import logging
 import uuid
 from datetime import UTC, datetime
 
-from app.core.config import get_settings
 from app.core.deps import get_db
 from app.core.internal_auth import require_internal_service
-from app.integrations.credentials import get_sarvam_api_key, get_twilio_credentials, speech_settings
+from app.integrations.credentials import get_sarvam_api_key, speech_settings
+from app.integrations.providers import call_language
 from app.integrations.sarvam import speakable
-from app.integrations.twilio_client import (
-    MAX_RING_TARGETS,
-    CallNotLiveError,
-    TwilioClientError,
-    build_hangup_twiml,
-    build_transfer_twiml,
-    redirect_call,
-    start_call_recording,
-)
-from app.integrations.twilio_workspace import build_callback_twiml, build_voicemail_twiml
 from app.schemas.internal import (
     CallConfigResponse,
     CallEndRequest,
@@ -45,7 +35,6 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from twilio.base.exceptions import TwilioException
 
 from packages.database.models import (
     AIAgent,
@@ -57,8 +46,6 @@ from packages.database.models import (
     Message,
     MessageDirection,
     MessageSender,
-    Tenant,
-    TransferTarget,
     WorkflowTrigger,
 )
 from packages.database.session import session_scope, set_tenant_context
@@ -79,28 +66,6 @@ async def _get_call(db: AsyncSession, call_id: uuid.UUID) -> Call:
     # Everything else in an internal request is scoped to this call's tenant.
     await set_tenant_context(db, call.tenant_id)
     return call
-
-
-async def _start_recording_if_enabled(db: AsyncSession, call: Call) -> None:
-    """Best-effort: a recording failure must never stop the call itself."""
-    if not call.provider_call_sid or call.recording_url:
-        return
-    tenant = await db.get(Tenant, call.tenant_id)
-    if tenant is None or not tenant.call_recording_enabled:
-        return
-    if not plans.effective(tenant).recording:  # e.g. downgraded after enabling it
-        return
-    try:
-        credentials = await get_twilio_credentials(db, call.tenant_id)
-        start_call_recording(
-            call_sid=call.provider_call_sid,
-            status_callback_url=(
-                f"{get_settings().public_base_url}/api/v1/webhooks/telephony/twilio/recording"
-            ),
-            credentials=credentials,
-        )
-    except (TwilioClientError, TwilioException):
-        logger.warning("Failed to start recording for call %s", call.id, exc_info=True)
 
 
 async def _get_or_create_conversation(db: AsyncSession, call: Call) -> Conversation:
@@ -129,7 +94,6 @@ async def call_config(call_id: uuid.UUID, db: AsyncSession = Depends(get_db)) ->
     call = await _get_call(db, call_id)
     agent = await db.get(AIAgent, call.ai_agent_id) if call.ai_agent_id else None
     sarvam_api_key = await get_sarvam_api_key(db, call.tenant_id)
-    await _start_recording_if_enabled(db, call)
     enqueue_webhook_event(
         tenant_id=call.tenant_id,
         event="call.started",
@@ -167,12 +131,13 @@ async def call_config(call_id: uuid.UUID, db: AsyncSession = Depends(get_db)) ->
     voice = speech.pop("voice")
     call.cost_multiplier = multiplier
     await db.commit()
-    own_speech = speech["stt_provider"] != "sarvam" or speech["tts_provider"] != "sarvam"
+    # An agent saved with a language that is no longer offered (not Indian) runs in English (India).
+    language = call_language(agent.language)
     return CallConfigResponse(
         sarvam_api_key=sarvam_api_key,
-        # Sarvam voices only know their own language codes; other providers take the agent's language as set.
-        language=agent.language if own_speech else speakable(agent.language),
-        stt_language=agent.language,
+        # Sarvam voices only know their own language codes; Deepgram hears the agent's language as set.
+        language=speakable(language),
+        stt_language=language,
         **speech,
         voice=voice,
         greeting=" ".join(
@@ -386,47 +351,14 @@ async def call_finalize(
     """Called by the gateway AFTER it finishes speaking reply_text for a
     "transfer"/"hangup" turn (see CallTurnResponse.action) — the gateway
     controls the timing so the caller always hears the message before the
-    call actually moves, rather than the backend redirecting the live call
-    out from under audio that's still queued to play."""
+    call actually moves or ends."""
     call = await _get_call(db, call_id)
 
     if payload.action == "transfer":
+        # Nobody is rung from here: the gateway closes the carrier stream once the handoff
+        # message has played, and the workspace's Exotel flow takes the caller on from there.
+        # The routing decision is kept so the team can see who should have picked up.
         decision = await route_call(db, call, payload.reason)
-        if decision.action == "ring":
-            targets = [t.phone_number for t in decision.targets]
-        elif decision.action == "legacy":
-            targets = (
-                (
-                    await db.execute(
-                        select(TransferTarget.phone_number)
-                        .where(
-                            TransferTarget.tenant_id == call.tenant_id,
-                            TransferTarget.is_active.is_(True),
-                        )
-                        .order_by(TransferTarget.priority, TransferTarget.created_at)
-                        .limit(MAX_RING_TARGETS)
-                    )
-                )
-                .scalars()
-                .all()
-            )
-        else:
-            targets = []
-        # A free workspace rings one person. Each number we actually dial is
-        # one outbound leg. If today's allowance is gone, nobody is rung.
-        tenant = await db.get(Tenant, call.tenant_id)
-        tier = plans.effective(tenant) if tenant is not None else None
-        cap = 1 if tier is not None and tier.code == "free" else MAX_RING_TARGETS
-        time_limit = tier.max_call_seconds if tier is not None else None
-        chosen: list[str] = []
-        try:
-            for number in list(targets)[:cap]:
-                if not await plans.claim_ring_leg(db, call.tenant_id):
-                    break
-                chosen.append(number)
-        except plans.PlanLimitError:
-            chosen = []
-        targets = chosen
         db.add(
             CallEvent(
                 tenant_id=call.tenant_id,
@@ -434,7 +366,7 @@ async def call_finalize(
                 type="TRANSFER_REQUESTED",
                 payload={
                     "reason": payload.reason,
-                    "targets": len(targets),
+                    "targets": len(decision.targets),
                     "routing": decision.action,
                     "routing_reason": decision.reason,
                 },
@@ -443,16 +375,8 @@ async def call_finalize(
         await db.commit()
         if not call.summary:
             _enqueue_handoff_summary(call)
-        if decision.action == "voicemail":
-            twiml = build_voicemail_twiml(decision.message)
-        elif decision.action == "callback":
-            twiml = build_callback_twiml(decision.message)
-        else:
-            twiml = build_transfer_twiml(list(targets), time_limit=time_limit)
-        await _redirect_or_log(db, call, twiml)
         return CallFinalizeResponse(call_id=call.id, status=call.status)
 
-    await _redirect_or_log(db, call, build_hangup_twiml())
     await finalize_call(db, call, status=CallStatus.COMPLETED, reason=payload.reason)
     return CallFinalizeResponse(call_id=call.id, status=call.status)
 
@@ -467,33 +391,16 @@ def _enqueue_handoff_summary(call: Call) -> None:
         logger.warning("failed to enqueue handoff summary for %s", call.id, exc_info=True)
 
 
-async def _redirect_or_log(db: AsyncSession, call: Call, twiml: str) -> None:
-    if not call.provider_call_sid:
-        return
-    try:
-        credentials = await get_twilio_credentials(db, call.tenant_id)
-        redirect_call(call_sid=call.provider_call_sid, twiml=twiml, credentials=credentials)
-    except CallNotLiveError:
-        logger.info("call %s already ended on Twilio; nothing to redirect", call.id)
-    except (TwilioClientError, TwilioException):
-        logger.warning("Failed to redirect call %s", call.id, exc_info=True)
-
-
 @router.post("/calls/{call_id}/end", response_model=CallEndResponse)
 async def call_end(
     call_id: uuid.UUID, payload: CallEndRequest, db: AsyncSession = Depends(get_db)
 ) -> CallEndResponse:
-    """The gateway's own signal that Twilio ended the call naturally (the
+    """The gateway's own signal that the carrier ended the call naturally (the
     caller hung up) — as opposed to /finalize, which is the platform
     proactively ending a still-live call."""
     call = await _get_call(db, call_id)
     if payload.recording_url:
         call.recording_url = payload.recording_url
         await db.commit()  # saved even if another path finalizes the call first
-    if await is_human_controlled(db, call.id):
-        # The caller was moved into a human-handled conference, which ends the
-        # media stream; the call is finalized when that conference ends instead.
-        await db.commit()
-        return CallEndResponse(call_id=call.id, status=call.status)
     await finalize_call(db, call, status=payload.status, duration_seconds=payload.duration_seconds)
     return CallEndResponse(call_id=call.id, status=call.status)

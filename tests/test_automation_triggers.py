@@ -114,7 +114,10 @@ async def test_manual_ticket_creation_fires_ticket_created(
 async def test_outbound_call_to_new_number_creates_customer_and_fires_trigger(
     client: AsyncClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("app.api.v1.calls.place_outbound_call", lambda **_: "CAoutboundfake")
+    async def fake_dial(db, call):
+        return "ex-outbound-fake"
+
+    monkeypatch.setattr("app.api.v1.calls.exotel.place_outbound_call", fake_dial)
     calls = _capture(monkeypatch, "app.api.v1.calls.enqueue_workflow_trigger")
     tokens = await _signup(client, slug="outbound-co", email="owner@outboundco.com")
 
@@ -149,7 +152,10 @@ async def test_outbound_call_to_new_number_creates_customer_and_fires_trigger(
 async def test_outbound_call_to_known_number_does_not_refire_customer_created(
     client: AsyncClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("app.api.v1.calls.place_outbound_call", lambda **_: "CAoutboundfake")
+    async def fake_dial(db, call):
+        return "ex-outbound-fake"
+
+    monkeypatch.setattr("app.api.v1.calls.exotel.place_outbound_call", fake_dial)
     calls = _capture(monkeypatch, "app.api.v1.calls.enqueue_workflow_trigger")
     tokens = await _signup(client, slug="repeat-caller-co", email="owner@repeatcallerco.com")
 
@@ -183,31 +189,45 @@ async def test_outbound_call_to_known_number_does_not_refire_customer_created(
 async def test_inbound_call_to_new_number_creates_customer_and_fires_trigger(
     client: AsyncClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    calls = _capture(monkeypatch, "app.api.v1.telephony.enqueue_workflow_trigger")
+    from app.core.config import get_settings
+
+    calls = _capture(monkeypatch, "app.api.v1.internal_exotel.enqueue_workflow_trigger")
     tokens = await _signup(client, slug="inbound-co", email="owner@inboundco.com")
 
     agent_resp = await client.post(
         "/api/v1/ai-agents", headers=_auth(tokens), json={"name": "Receptionist"}
     )
     agent_id = agent_resp.json()["id"]
+    setup = await client.post(
+        "/api/v1/integrations/exotel",
+        headers=_auth(tokens),
+        json={"account_sid": "acme1", "api_key": "k", "api_token": "t", "subdomain": "api.exotel.com"},
+    )
+    assert setup.status_code == 201, setup.text
     await client.post(
         "/api/v1/phone-numbers",
         headers=_auth(tokens),
-        json={"e164_number": "+15559998888", "ai_agent_id": agent_id},
+        json={"e164_number": "+918059998888", "ai_agent_id": agent_id},
     )
 
-    webhook_resp = await client.post(
-        "/api/v1/webhooks/telephony/twilio/voice",
-        data={"To": "+15559998888", "From": "+15551112222", "CallSid": "CAinboundfake"},
+    start_resp = await client.post(
+        "/api/v1/internal/exotel/start",
+        headers={"X-Internal-Token": get_settings().internal_service_token},
+        json={
+            "stream_key": setup.json()["stream_url"].split("k=")[1],
+            "call_sid": "ex-inbound-fake",
+            "from": "+919811112222",
+            "to": "+918059998888",
+        },
     )
-    assert webhook_resp.status_code == 200, webhook_resp.text
+    assert start_resp.status_code == 200, start_resp.text
 
     assert len(calls) == 1
     assert calls[0]["trigger"] == WorkflowTrigger.CUSTOMER_CREATED
-    assert calls[0]["payload"]["phone"] == "+15551112222"
+    assert calls[0]["payload"]["phone"] == "+919811112222"
 
     customer = (
-        await db_session.execute(select(Customer).where(Customer.phone == "+15551112222"))
+        await db_session.execute(select(Customer).where(Customer.phone == "+919811112222"))
     ).scalar_one()
     assert calls[0]["payload"]["customer_id"] == str(customer.id)
 

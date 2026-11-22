@@ -250,32 +250,35 @@ async def test_free_outbound_daily_cap_and_one_call_at_a_time(db_session: AsyncS
     assert err.value.code == "plan_daily_outbound"
 
 
-async def test_inbound_call_gets_a_polite_message_when_minutes_are_gone(
+async def test_inbound_call_is_refused_when_minutes_are_gone(
     client: AsyncClient, db_session: AsyncSession
 ) -> None:
+    from app.services import exotel
+
     tenant = await _tenant(db_session, "inbound")
     agent = await _agent(db_session, tenant)
+    _, key = await exotel.connect(
+        db_session, tenant.id, subdomain="api.exotel.com", account_sid="acme1",
+        api_key="key", api_token="token",
+    )
     db_session.add(
-        PhoneNumber(tenant_id=tenant.id, e164_number="+15557770001", ai_agent_id=agent.id)
+        PhoneNumber(tenant_id=tenant.id, e164_number="+918077770001", ai_agent_id=agent.id)
     )
     await db_session.commit()
 
+    def start(sid: str, caller: str) -> dict:
+        return {"stream_key": key, "call_sid": sid, "from": caller, "to": "+918077770001"}
+
     ok = await client.post(
-        "/api/v1/webhooks/telephony/twilio/voice",
-        data={"To": "+15557770001", "From": "+15558880001", "CallSid": "CA1"},
+        "/api/v1/internal/exotel/start", headers=_internal_headers(), json=start("ex1", "+919888800001")
     )
-    assert ok.status_code == 200 and "<Stream" in ok.text  # connected to the AI
+    assert ok.status_code == 200, ok.text  # connected to the AI
 
     await _call(db_session, tenant, agent, 10 * 60)
     refused = await client.post(
-        "/api/v1/webhooks/telephony/twilio/voice",
-        data={"To": "+15557770001", "From": "+15558880002", "CallSid": "CA2"},
+        "/api/v1/internal/exotel/start", headers=_internal_headers(), json=start("ex2", "+919888800002")
     )
-    assert refused.status_code == 200
-    assert "<Hangup" in refused.text and "<Stream" not in refused.text
-    assert "can't take your call" in refused.text
-    # the caller, who is the business's customer, must not hear about plans or billing
-    assert "plan" not in refused.text.lower() and "free" not in refused.text.lower()
+    assert refused.status_code == 402  # the gateway hangs up; no AI minute is spent
 
 
 # ── counts and features, through the API ─────────────────────────────────────

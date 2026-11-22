@@ -10,7 +10,12 @@ import uuid
 from typing import Any
 
 from app.core.config import get_settings
-from app.integrations.channel_senders import ChannelSendError, send_email_message, send_sms_message
+from app.integrations.channel_senders import (
+    SMS_UNAVAILABLE,
+    ChannelSendError,
+    send_email_message,
+    send_sms_message,
+)
 from app.integrations.whatsapp import WhatsAppAPIError, send_text_message
 from app.services import channels as svc
 from app.services import plans
@@ -25,7 +30,6 @@ from packages.database.models import (
     Message,
     MessageDirection,
     MessageSender,
-    PhoneNumber,
     WhatsAppAccount,
     WhatsAppTemplate,
 )
@@ -66,27 +70,8 @@ async def _whatsapp_account(
 
 
 async def _sms_from(db: AsyncSession, tenant_id: uuid.UUID) -> tuple[str | None, str | None]:
-    """(sending number, why not). The SMS channel must be on, so the customer's reply reaches us."""
-    sms = await svc.get_channel_settings(db, tenant_id, "sms")
-    if sms is None or not sms.enabled:
-        return None, "Turn on SMS under Channels first, so their reply reaches you."
-    from_ = (sms.config or {}).get("from_number")
-    if not from_:
-        number = (
-            (
-                await db.execute(
-                    select(PhoneNumber).where(
-                        PhoneNumber.tenant_id == tenant_id, PhoneNumber.provider == "twilio"
-                    )
-                )
-            )
-            .scalars()
-            .first()
-        )
-        from_ = number.e164_number if number else None
-    if not from_:
-        return None, "Add a Twilio phone number first. SMS needs a number to send from."
-    return from_, None
+    """(sending number, why not). SMS is no longer available, so there is never a sending number."""
+    return None, SMS_UNAVAILABLE
 
 
 def _digits(phone: str | None) -> str:

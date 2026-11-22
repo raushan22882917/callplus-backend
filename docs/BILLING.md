@@ -17,7 +17,7 @@ page, so check them against your console before relying on the margins.
 | **Enterprise** | Custom. Volume rates, from about ₹8 per minute |
 | **Annual** | Ten months' price for twelve (two months free) |
 | **Allowances** | Hard caps. See "Overage" below |
-| **Sarvam, two prices** | **CallPlus key** (`SARVAM_API_KEY`): one plan or wallet minute per call minute. **Workspace key**: the customer pays Sarvam and `cost_multiplier` is 0, so the plan and wallet are not charged again. Deepgram or ElevenLabs on CallPlus still add their extra minutes. |
+| **Sarvam, two prices** | **CallPlus key** (`SARVAM_API_KEY`): one plan or wallet minute per call minute. **Workspace key**: the customer pays Sarvam and `cost_multiplier` is 0, so the plan and wallet are not charged again. Deepgram on CallPlus still adds its extra minutes. |
 
 Prices are in rupees, excluding GST.
 
@@ -38,7 +38,7 @@ Prices are in rupees, excluding GST.
    on that number would have been too low. Sends are now metered at the moment Meta
    accepts them (`integrations/whatsapp.py: record_usage`); callers that already save a
    `Message` pass `metered=False`.
-6. **Minutes were metered as fractional seconds**, but Twilio bills each call rounded
+6. **Minutes were metered as fractional seconds**, but carriers bill each call rounded
    up to a whole minute. Plan allowances now count billable minutes (rounded up per
    call). The older indicative spend estimate in `/usage` still uses fractional minutes.
 7. **Paid overage cannot be collected.** There is no usage invoicing, only flat
@@ -50,7 +50,7 @@ Per minute of an AI call, in rupees:
 
 | Part | Inbound | Outbound | Source |
 |---|---|---|---|
-| Twilio carrier | 0.71 | 4.66 | Outbound to India mobile is **$0.0496/min** ([Twilio](https://www.twilio.com/en-us/voice/pricing/in)). Inbound is **ASSUMPTION** (about $0.0075; Twilio's page does not list it) |
+| Platform carrier line (historic, no longer used) | 0.71 | 4.66 | Outbound to an India mobile at about **$0.0496/min**; inbound is an **ASSUMPTION** (about $0.0075) |
 | Media stream / carrier buffer | 0.35 | 0.35 | **ASSUMPTION** |
 | Sarvam speech-to-text | 0.49 | 0.49 | **₹0.49/min** pay-as-you-go ([Sarvam](https://www.sarvam.ai/api-pricing)). Streamed for the whole call |
 | Sarvam text-to-speech (bulbul v3) | 1.20 | 1.20 | **₹3.00 per 1,000 characters**; assumes about 400 characters per call minute |
@@ -65,7 +65,7 @@ Other costs that are not per minute:
 
 | Cost | Amount | Note |
 |---|---|---|
-| Phone number | about ₹188 / month each | Twilio's page starts at $1.15; India local is closer to $2 (**ASSUMPTION**) |
+| Phone number | paid by the workspace in its own Exotel account | CallPlus no longer buys numbers |
 | WhatsApp (Meta, India) | utility ₹0.115, marketing ₹0.8631, service free in the 24-hour window | Marketing rate rose in 2026. India rates come from secondary sources; Meta's own page links a CSV. Meta no longer makes utility messages inside the window free (from 1 Oct 2026) |
 | Razorpay | 2% + 18% GST on the fee, about 2.4% | Subscriptions on cards are quoted 0.9% plus platform fees |
 | Hosting (Railway) | about ₹5,100 / month at the current estimate | Dominated by memory ($28.71 of $30.46 so far this period) |
@@ -96,20 +96,19 @@ The most one sign-up can cost us, in rupees:
 | One phone number, first month | 188 |
 | **Worst case in total** | **about 301** |
 
-The 10-minute pool is lifetime, so abandoned accounts stop costing minutes. A free
-workspace cannot buy a number on the platform Twilio account. A number the platform
-did buy is released when the workspace deletes it, and a daily job releases one that
-has had no call for 14 days. Calls on a platform number, including a person answering,
-draw the same minute pool, and the plan's per-call cap hangs up the dial.
+The 10-minute pool is lifetime, so abandoned accounts stop costing minutes. Numbers
+are never bought through CallPlus: every workspace adds the ExoPhone it bought in its own
+Exotel account. Calls on a number the platform once bought (older workspaces) draw the
+same minute pool.
 
 ## How the limits are enforced
 
 | Limit | Where |
 |---|---|
 | Minutes pool and per-call cap | `effective_max_call_seconds` clamps the call to the smallest of the agent's cap, the plan's per-call cap and the minutes left. Used by the call config the voice gateway reads and by both turn endpoints, so a free call ends at the pool, not past it |
-| No new calls once minutes are gone | Outbound: `guard_outbound` (the one choke point all five outbound paths use). Inbound: the Twilio voice webhook plays a short neutral message and hangs up, including when the agent is reached through a menu or a nested submenu. A platform-owned number is gated the same way when a person answers |
-| One call at a time, 5 outbound a day | `ensure_outbound_allowed` / `ensure_inbound_allowed`. A free queue, ring group or AI transfer dials one person, and that dial counts as one of the five. The dial also stops at the plan's per-call cap |
-| Agents, numbers, seats, documents, API keys | `ensure_can_create`, called before the record is created (and before a number is bought). Free cannot buy on the platform account |
+| No new calls once minutes are gone | Outbound: `guard_outbound` (the one choke point all five outbound paths use). Inbound: `/internal/exotel/start` refuses the call (402) and the gateway hangs up |
+| One call at a time, 5 outbound a day | `ensure_outbound_allowed` / `ensure_inbound_allowed`. The AI transfer records the handoff; the Exotel flow takes the caller on |
+| Agents, numbers, seats, documents, API keys | `ensure_can_create`, called before the record is created (numbers are registered from Exotel, never bought here) |
 | Campaigns, recording | `ensure_feature` |
 | WhatsApp messages | claimed in its own transaction before the Meta call, so two sends cannot share the last message. A campaign pauses instead of failing each contact. A reply saved as a message is counted from that row |
 | SMS segments | `reserve_sms` under the tenant lock |
@@ -156,7 +155,7 @@ usage becomes a new one.
 1. **Create the plans in Razorpay** and set `plans.provider_plan_id` for the six rows the
    migration adds. The migration only reprices rows with no Razorpay id; a plan already
    linked to Razorpay keeps its price there and must be re-created by hand.
-2. **Confirm the assumptions** marked above in the Twilio and Meta consoles, and replace
+2. **Confirm the assumptions** marked above in the Exotel and Meta consoles, and replace
    the conversation-shape guesses (characters and turns per minute) with numbers from real calls.
 3. **Legacy tenants stay unlimited** until you move them. That is deliberate: they
    predate plans. New sign-ups start on Free. The test suite signs up onto legacy so
@@ -194,12 +193,12 @@ minutes and messages they use.
   **Credits.** 1 credit is ₹1 (100 paise). The billing page shows the balance in credits and a
   calculator that uses the same numbers the wallet deducts (`app/services/credits.py`).
   A browser call, or a call on a number the workspace connected through Exotel, is **2.50 credits a minute**
-  (`OWN_LINE_PAISE`), in India or abroad, because those calls do not use our Twilio line.
+  (`OWN_LINE_PAISE`), because those calls do not use a carrier line CallPlus pays for.
   Sarvam speech plus the language model is about ₹1.93, so 2.50 credits still covers the payment fee.
-  A Twilio call inside India stays on the table above: outbound to an Indian mobile still costs about ₹6.94 to serve.
-  A Twilio call to another country is 17.50 credits a minute for every country: 2.50 credits of speech plus
-  15 credits for the phone line. The speech part is multiplied
-  when the agent uses our Deepgram or ElevenLabs account, and it is ₹0 when the workspace pays those providers
+  Twilio was removed; older calls on a platform-paid line stay on the table above (outbound to an Indian mobile cost about ₹6.94 to serve).
+  CallPlus places calls to Indian numbers only. A call to a number outside India is refused before it is dialled
+  (`check_outbound_allowed` returns `not_india`), so there is no price for it. The speech part is multiplied
+  when the agent uses our Deepgram account, and it is ₹0 when the workspace pays those providers
   itself; the phone line is still charged.
   WhatsApp messages ₹1.50, SMS ₹0.75, customer email ₹0.20.
   These leave a margin over today's cost (about ₹2.99
@@ -218,29 +217,14 @@ minutes and messages they use.
 - **Who can use it.** Free workspaces switch to pay-as-you-go on their first top-up. Workspaces on a
   monthly plan have their own minutes, and `legacy` (unlimited) workspaces are not changed.
 - **Payment confirmation.** The browser confirms with Razorpay's signature right after Checkout;
-  the `payment.captured` / `order.paid` webhook does the same if the browser never returns. PayPal
-  is the same wallet: `POST /wallet/topups` with `"provider": "paypal"` creates an order for the
-  rupee total (credit plus GST), charged in US dollars because this PayPal account cannot receive
-  INR. The rupee total is turned into dollars at the live USD to INR rate, read again for
-  each order and kept for one minute on the page. The dollar charge is rounded up and includes
-  PayPal's receiving fee, GST on that fee, and PayPal's 3% conversion cut, so the rupees
-  credited are covered (`PAYPAL_INR_PER_USD` is only the fallback when that rate cannot be read). The wallet, the quote, and the
-  invoice show both: the tax invoice stays in rupees, and the PayPal line is the dollars collected
-  (`charged_cents` on the top-up). A dollar invoice is charged as those dollars, not converted again.
-  PayPal sends the buyer back to
-  `/billing?paypal=topup&token={order id}`, and the dashboard calls `POST /wallet/paypal/capture` to
-  capture it and credit the rupee amount. `POST /wallet/topups/{id}/capture` does the same. The
-  webhook `{PUBLIC_BASE_URL}/api/v1/webhooks/payment/paypal` (events `CHECKOUT.ORDER.APPROVED` and
-  `PAYMENT.CAPTURE.COMPLETED`) captures and credits if the browser never returns. Both providers
-  credit an order only when the paid amount is exactly the one we asked for.
+  the `payment.captured` / `order.paid` webhook does the same if the browser never returns. Razorpay
+  credits an order only when the paid amount is exactly the one we asked for. Everything is charged in rupees.
+  PayPal and dollar payments were removed; old top-ups paid that way still list and keep their invoices.
 - **API:** `GET /wallet`, `PUT /wallet/billing-profile`, `POST /wallet/topups`,
-  `POST /wallet/topups/{id}/verify`, `POST /wallet/topups/{id}/capture`, `POST /wallet/paypal/capture`,
+  `POST /wallet/topups/{id}/verify`,
   `GET /wallet/transactions`,
   `GET /wallet/topups`, `GET /wallet/topups/{id}/invoice`. Dashboard: Billing → Wallet.
-  PayPal needs `PAYPAL_CLIENT_ID`, `PAYPAL_CLIENT_SECRET`, `PAYPAL_WEBHOOK_ID`, and
-  `PAYPAL_MODE` (`sandbox` or `live`). The buyer pays in USD at the live rupees-per-dollar rate.
 - **Before launch:** set `SELLER_LEGAL_NAME`, `SELLER_GSTIN`, `SELLER_STATE_CODE`,
   `SELLER_ADDRESS`; point the Razorpay webhook at `/api/v1/webhooks/payment/razorpay` and enable
-  `payment.captured` and `order.paid`; for PayPal, point the webhook at `/api/v1/webhooks/payment/paypal`
-  and enable `CHECKOUT.ORDER.APPROVED` and `PAYMENT.CAPTURE.COMPLETED`; check the invoice wording
+  `payment.captured` and `order.paid`; check the invoice wording
   with your accountant.

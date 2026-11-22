@@ -12,6 +12,7 @@ import uuid
 from app.core.deps import get_db
 from app.core.internal_auth import require_internal_service
 from app.integrations.credentials import get_sarvam_api_key, speech_settings
+from app.integrations.providers import call_language
 from app.integrations.sarvam import SarvamAPIError
 from app.services import test_sessions
 from app.services.test_engine import TestVariables, actions_from_events, opening_line, run_test_turn
@@ -53,8 +54,8 @@ async def test_call_config(sid: str, token: str = "", db: AsyncSession = Depends
     return {
         "sarvam_api_key": await get_sarvam_api_key(db, agent.tenant_id) or "",
         **speech,
-        "stt_language": agent.language or "",
-        "language": agent.language or "en-IN",
+        "stt_language": call_language(agent.language),
+        "language": call_language(agent.language),
         "voice": voice,
         "greeting": opening_line(agent),
         "max_call_duration_seconds": agent.max_call_duration_seconds,

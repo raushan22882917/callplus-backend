@@ -12,7 +12,7 @@ international callers reach you without paying international rates.
 3. It returns a short-lived signed address on the realtime gateway: `wss://<REALTIME_DOMAIN>/ws/web-call?call=…&exp=…&sig=…`.
    The signature is an HMAC of the call id and expiry with `INTERNAL_SERVICE_TOKEN`; the gateway checks it before it
    accepts the WebSocket (`apps/realtime/internal/session/webcall.go`, `app/services/web_call.py`).
-4. The browser (`src/components/web-call/`) sends microphone audio as 8 kHz mu-law frames in the Twilio Media Streams
+4. The browser (`src/components/web-call/`) sends microphone audio as 8 kHz mu-law frames in the Twilio-style media-stream
    protocol and plays the agent's audio back. From here the call is an ordinary call: speech recognition, the
    agent, tools, minutes and billing, transcripts and analysis all work as for a phone call.
 

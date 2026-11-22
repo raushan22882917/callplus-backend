@@ -71,9 +71,6 @@ func (s *Session) closeTTSSockets() {
 // WebSocket the pieces arrive while the sentence is still being generated, so
 // playback starts on the first; if the socket can't deliver anything, REST does.
 func (s *Session) synthesize(chunk string) <-chan ttsResult {
-	if s.eleven != nil {
-		return s.synthesizeEleven(chunk)
-	}
 	if s.cloneTTS != nil {
 		return s.synthesizeClone(chunk)
 	}
@@ -109,21 +106,6 @@ func uniqueStrings(values ...string) []string {
 			out = append(out, v)
 		}
 	}
-	return out
-}
-
-// synthesizeEleven speaks a chunk with ElevenLabs. The audio is streamed, so the first part plays while the rest is
-// still being made. ElevenLabs reads the text in whatever language it is written, so no language code is sent.
-func (s *Session) synthesizeEleven(chunk string) <-chan ttsResult {
-	out := make(chan ttsResult, 64)
-	go func() {
-		defer close(out)
-		defer s.recoverPanic("tts")
-		if _, err := s.eleven.Stream(chunk, s.voice, func(audio string) { out <- ttsResult{audio: audio} }); err != nil {
-			log.Printf("[session %s] elevenlabs tts failed: %v", s.callID, err)
-			out <- ttsResult{err: err}
-		}
-	}()
 	return out
 }
 

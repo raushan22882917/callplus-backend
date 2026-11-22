@@ -7,9 +7,7 @@ import uuid
 import zipfile
 from datetime import UTC, datetime, timedelta
 
-import pytest
 from app.services import privacy as svc
-from app.services import recordings
 from app.services.platform_retention import purge_tenant
 from httpx import AsyncClient
 from sqlalchemy import select
@@ -34,7 +32,7 @@ from tests.test_call_control import _internal_headers, _make_in_progress_call
 TEXT = {"Content-Type": "text/plain", "Origin": "https://shop.test", "User-Agent": "Mozilla/5.0 Chrome/120.0"}
 ACCEPT = {"privacy_accepted": True, "adult_confirmed": True}
 VISITOR = {"name": "Sam", "phone": "+919699234605", "email": "sam@example.com", "interest": "Facial"}
-RECORDING = "https://api.twilio.com/2010-04-01/Accounts/AC1/Recordings/RE" + "a" * 32 + ".mp3"
+RECORDING = "https://recordings.exotel.com/exotelrecordings/acme1/" + "a" * 32 + ".mp3"
 
 
 async def _signup(client: AsyncClient, slug: str) -> dict:
@@ -67,25 +65,6 @@ async def _chat(client, key, **body):
 async def _tenant(slug: str) -> Tenant:
     async with session_scope() as db:
         return (await db.execute(select(Tenant).where(Tenant.slug == slug))).scalar_one()
-
-
-@pytest.fixture
-def provider(monkeypatch):
-    """Fakes the telephony provider: records deletions, can be made to fail."""
-    state = {"deleted": [], "fail": False}
-
-    async def creds(db, tenant_id):
-        return None
-
-    def delete(*, recording_sid, credentials=None):
-        if state["fail"]:
-            raise RuntimeError("provider down")
-        state["deleted"].append(recording_sid)
-        return True
-
-    monkeypatch.setattr(recordings, "get_twilio_credentials", creds)
-    monkeypatch.setattr(recordings.twilio_client, "delete_recording", delete)
-    return state
 
 
 # ---- notice and officer ---------------------------------------------------------------------
@@ -265,7 +244,7 @@ async def test_overdue_requests_are_flagged_and_other_businesses_cannot_see_them
     assert (await client.post(f"/api/v1/privacy/requests/{request_id}/verify", headers=other)).status_code == 404
 
 
-async def _lead_with_everything(client, slug: str, provider):
+async def _lead_with_everything(client, slug: str):
     """A person with a customer record, a website enquiry, a CRM lead, a call with audio and a consent."""
     auth = await _signup(client, slug)
     key = await _channel(client, auth)
@@ -279,8 +258,8 @@ async def _lead_with_everything(client, slug: str, provider):
     return auth
 
 
-async def test_erasure_removes_everything_about_the_person_and_keeps_the_proof(client: AsyncClient, provider):
-    auth = await _lead_with_everything(client, "priv-erase", provider)
+async def test_erasure_removes_everything_about_the_person_and_keeps_the_proof(client: AsyncClient):
+    auth = await _lead_with_everything(client, "priv-erase")
     ref = (await client.post("/api/v1/privacy/public/priv-erase/requests",
            json={"kind": "erasure", "name": "Sam", "phone": "+91 96992 34605"})).json()["reference"]
     request_id = (await client.get("/api/v1/privacy/requests", headers=auth)).json()[0]["id"]
@@ -297,7 +276,6 @@ async def test_erasure_removes_everything_about_the_person_and_keeps_the_proof(c
 
     done = await client.post(f"/api/v1/privacy/requests/{request_id}/fulfil", headers=auth)
     assert done.status_code == 200 and done.json()["status"] == "completed" and done.json()["state"] == "done"
-    assert provider["deleted"] == ["RE" + "a" * 32]  # the audio is gone at the provider, not just unlinked
 
     async with session_scope() as db:
         for model in (Customer, WidgetLead, CrmLead, Call):
@@ -308,17 +286,6 @@ async def test_erasure_removes_everything_about_the_person_and_keeps_the_proof(c
     again = await client.post("/api/v1/privacy/public/priv-erase/requests/status", json={"reference": ref, "contact": "+919699234605"})
     assert again.json()["status"] == "completed" and "erased" in again.json()["resolution"]
     assert (await client.post(f"/api/v1/privacy/requests/{request_id}/fulfil", headers=auth)).status_code == 409
-
-
-async def test_erasure_reports_audio_the_provider_would_not_delete(client: AsyncClient, provider):
-    auth = await _lead_with_everything(client, "priv-fail", provider)
-    provider["fail"] = True
-    await client.post("/api/v1/privacy/requests", headers=auth,
-                      json={"kind": "erasure", "name": "Sam", "phone": VISITOR["phone"]})
-    request_id = (await client.get("/api/v1/privacy/requests", headers=auth)).json()[0]["id"]
-    await client.post(f"/api/v1/privacy/requests/{request_id}/verify", headers=auth)
-    done = await client.post(f"/api/v1/privacy/requests/{request_id}/fulfil", headers=auth)
-    assert done.status_code == 200 and "could not be deleted at the provider" in done.json()["resolution"]
 
 
 async def test_other_request_kinds_need_a_note_and_can_be_rejected(client: AsyncClient):
@@ -367,8 +334,8 @@ async def test_erasing_someone_who_is_not_a_customer_still_removes_their_enquiri
 # ---- retention ------------------------------------------------------------------------------
 
 
-async def test_retention_deletes_audio_and_old_leads_and_retries_what_failed(client: AsyncClient, provider):
-    auth = await _lead_with_everything(client, "priv-ret", provider)
+async def test_retention_deletes_audio_links_and_old_leads(client: AsyncClient):
+    auth = await _lead_with_everything(client, "priv-ret")
     now = datetime.now(UTC)
     async with session_scope() as db:
         tenant = await db.scalar(select(Tenant).where(Tenant.slug == "priv-ret"))
@@ -381,33 +348,17 @@ async def test_retention_deletes_audio_and_old_leads_and_retries_what_failed(cli
                                last_purge_summary={}))
         await db.commit()
 
-    provider["fail"] = True
     async with session_scope() as db:
         policy = (await db.execute(select(RetentionPolicy))).scalar_one()
         first = await purge_tenant(db, policy)
         await db.commit()
-    assert first["recordings_failed"] == 1 and first["recordings_cleared"] == 0 and first["leads_deleted"] == 1
-    async with session_scope() as db:
-        assert (await db.execute(select(Call.recording_url))).scalar_one() == RECORDING  # kept, so it retries
-
-    provider["fail"] = False
-    async with session_scope() as db:
-        policy = (await db.execute(select(RetentionPolicy))).scalar_one()
-        second = await purge_tenant(db, policy)
-        await db.commit()
-    assert second["recordings_cleared"] == 1 and provider["deleted"] == ["RE" + "a" * 32]
+    assert first["recordings_failed"] == 0 and first["recordings_cleared"] == 1 and first["leads_deleted"] == 1
     async with session_scope() as db:
         assert (await db.execute(select(Call.recording_url))).scalar_one() is None
 
     put = await client.put("/api/v1/security/retention" if False else "/api/v1/platform/security/retention",
                            headers=auth, json={"enabled": True, "lead_days": 90})
     assert put.status_code == 200 and put.json()["lead_days"] == 90
-
-
-def test_recording_links_that_are_not_the_providers_need_no_provider_call():
-    assert recordings.recording_sid(RECORDING) == "RE" + "a" * 32
-    assert recordings.recording_sid("https://example.com/x.mp3") is None
-    assert recordings.recording_sid(None) is None
 
 
 # ---- breach register ------------------------------------------------------------------------
@@ -524,5 +475,6 @@ async def test_two_first_requests_at_once_create_one_profile_and_neither_fails(c
     assert len(set(ids)) == 1
     async with session_scope() as db:
         from sqlalchemy import func as f
+
         from packages.database.models import PrivacyProfile
         assert (await db.execute(select(f.count()).select_from(PrivacyProfile))).scalar_one() == 1

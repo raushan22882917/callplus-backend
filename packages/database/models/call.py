@@ -42,7 +42,7 @@ class Call(Base, UUIDPrimaryKeyMixin, TenantScopedMixin, TimestampMixin):
     ai_agent_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("ai_agents.id", ondelete="SET NULL")
     )
-    # Twilio CallSid — how inbound status-callback webhooks and the realtime
+    # The carrier's call id (Exotel CallSid) — how status callbacks and the realtime
     # gateway's end-of-call notification correlate back to this row.
     provider_call_sid: Mapped[str | None] = mapped_column(
         String(64), unique=True, index=True
@@ -58,8 +58,8 @@ class Call(Base, UUIDPrimaryKeyMixin, TenantScopedMixin, TimestampMixin):
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     duration_seconds: Mapped[int | None] = mapped_column(Integer)
-    # Twilio answering-machine verdict for outbound calls: human, machine_start,
-    # machine_end_beep, machine_end_silence, machine_end_other, fax, unknown.
+    # Answering-machine verdict for outbound calls (human, machine_start, ...). Only
+    # older calls have one; no carrier in use reports it any more.
     answered_by: Mapped[str | None] = mapped_column(String(32))
     recording_url: Mapped[str | None] = mapped_column(String(512))
     # Filled by app/services/call_analysis.py once the call ends.

@@ -1,6 +1,6 @@
-"""Credit prices: India, a workspace's own line, and calls to other countries."""
+"""Credit prices: India and a workspace's own line. CallPlus places calls to Indian numbers only."""
 
-from app.services.credits import destination, is_india, price_card, quote_call
+from app.services.credits import is_outside_india, price_card, quote_call
 from app.services.wallet import OWN_LINE_PAISE, credit_prices
 
 
@@ -36,26 +36,25 @@ def test_browser_and_exotel_use_the_speech_rate_only():
     assert cost == OWN_LINE_PAISE and text == "Own-line call, 1 min"
 
 
-def test_a_twilio_call_outside_india_uses_one_rate_for_every_country():
-    assert destination("+14155550100") == ("another country", 1_500)
-    assert destination("+971501234567") == ("another country", 1_500)
-    assert destination("+491511234567") == ("another country", 1_500)
-    assert is_india("+919876543210") and not is_india("+447911123456")
-    cost, text = _quote(to_number="+14155550100")
-    assert cost == OWN_LINE_PAISE + 1_500
-    assert text == "Call to another country, 1 min"
-    # Their own speech key is free, but our phone line outside India is not.
-    cost, text = _quote(to_number="+971501234567", cost_multiplier=0)
-    assert cost == 1_500 and text == "Call to another country, 1 min"
-    cost, _ = _quote(to_number="+255700000000")
-    assert cost == OWN_LINE_PAISE + 1_500
+def test_only_numbers_clearly_outside_india_are_flagged():
+    for number in ("+919876543210", "9876543210", "09876543210", "919876543210", "00919876543210", "web", "", None):
+        assert not is_outside_india(number), number
+    for number in ("+14155550123", "+971501234567", "+447911123456", "0014155550123", "14155550123"):
+        assert is_outside_india(number), number
+
+
+def test_there_is_no_rate_for_calls_outside_india():
+    import app.services.credits as credits
+
+    assert not hasattr(credits, "destination") and not hasattr(credits, "is_india")
+    # Old ledger rows written for abroad calls are still read as outbound calls.
+    assert credits.service_key("call", "Call to another country, 1 min") == "outbound"
 
 
 def test_premium_voice_multiplies_speech_and_leaves_the_phone_line_once():
-    cost, text = _quote(to_number="+14155550100", cost_multiplier=2.2, duration_seconds=60)
-    assert cost == round(OWN_LINE_PAISE * 2.2) + 1_500
+    cost, text = _quote(cost_multiplier=2.2, duration_seconds=60)
+    assert cost == round(800 * 2.2)
     assert "x 2.2" in text
-    # India on our Twilio line stays one bundled rate times the multiplier.
     cost, text = _quote(direction="inbound", cost_multiplier=2.5, duration_seconds=120)
     assert cost == round(2 * 450 * 2.5) and "x 2.5" in text
 
@@ -63,11 +62,8 @@ def test_premium_voice_multiplies_speech_and_leaves_the_phone_line_once():
 def test_the_price_card_the_page_shows_matches_what_a_call_is_charged():
     card = credit_prices(450, 800)
     assert card["credit_paise"] == 100
-    assert len(card["international"]) == 1
-    abroad = card["international"][0]
-    assert abroad["label"] == "Calls outside India"
-    assert abroad["paise"] == _quote(to_number="+14155550100")[0]
-    assert abroad["paise"] == _quote(to_number="+971501234567")[0]
+    assert "international" not in card
+    assert set(card) == {"credit_paise", "india", "messages"}
     india_out = next(row for row in card["india"] if row["id"] == "outbound")
     assert india_out["paise"] == 800
     assert price_card(

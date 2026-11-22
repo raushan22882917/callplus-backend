@@ -32,6 +32,12 @@ async def test_create_agent_assign_phone_number_and_enable_tool(client: AsyncCli
     agent = agent_resp.json()
     assert agent["status"] == "draft"
 
+    exotel = await client.post(
+        "/api/v1/integrations/exotel",
+        headers=_auth(tokens),
+        json={"account_sid": "acme1", "api_key": "k", "api_token": "t", "subdomain": "api.exotel.com"},
+    )
+    assert exotel.status_code == 201, exotel.text
     phone_resp = await client.post(
         "/api/v1/phone-numbers",
         headers=_auth(tokens),
@@ -39,6 +45,7 @@ async def test_create_agent_assign_phone_number_and_enable_tool(client: AsyncCli
     )
     assert phone_resp.status_code == 201, phone_resp.text
     assert phone_resp.json()["ai_agent_id"] == agent["id"]
+    assert phone_resp.json()["provider"] == "exotel"
 
     tool_resp = await client.put(
         f"/api/v1/ai-agents/{agent['id']}/tools",

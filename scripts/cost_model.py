@@ -11,9 +11,10 @@ from dataclasses import dataclass
 
 # --- FX and carrier --------------------------------------------------------
 USD_INR = 94.0  # the live rate the app's wallet showed on 12 Nov 2026; update when it moves
-TWILIO_OUT_MOBILE_USD = 0.0496  # Twilio India outbound to mobile (published)
-TWILIO_IN_USD = 0.0075  # ASSUMPTION: inbound to an Indian number, third-party figure
-TWILIO_NUMBER_USD_MONTH = 2.0  # ASSUMPTION: published floor is $1.15, India local ~$2
+# Platform carrier line, India outbound to mobile (historic; Twilio was removed).
+CARRIER_OUT_MOBILE_USD = 0.0496
+CARRIER_IN_USD = 0.0075  # ASSUMPTION: inbound to an Indian number, third-party figure
+CARRIER_NUMBER_USD_MONTH = 2.0  # ASSUMPTION: published floor is $1.15, India local ~$2
 STREAM_BUFFER_INR = 0.35  # ASSUMPTION: unconfirmed media-stream / carrier surcharge
 
 # --- Sarvam (published, pay-as-you-go) -------------------------------------
@@ -41,7 +42,7 @@ INBOUND_SHARE = 0.60  # ASSUMPTION: share of minutes that are inbound
 
 
 def ai_minute_cogs(outbound: bool) -> float:
-    carrier = (TWILIO_OUT_MOBILE_USD if outbound else TWILIO_IN_USD) * USD_INR
+    carrier = (CARRIER_OUT_MOBILE_USD if outbound else CARRIER_IN_USD) * USD_INR
     tts = TTS_CHARS_PER_CALL_MIN / 1000 * TTS_INR_PER_1K_CHARS
     llm = TURNS_PER_MIN * (
         LLM_IN_TOKENS_PER_TURN * LLM_IN_INR_PER_M + LLM_OUT_TOKENS_PER_TURN * LLM_OUT_INR_PER_M
@@ -52,7 +53,7 @@ def ai_minute_cogs(outbound: bool) -> float:
 INBOUND = ai_minute_cogs(False)
 OUTBOUND = ai_minute_cogs(True)
 BLENDED = INBOUND * INBOUND_SHARE + OUTBOUND * (1 - INBOUND_SHARE)
-NUMBER_INR = TWILIO_NUMBER_USD_MONTH * USD_INR
+NUMBER_INR = CARRIER_NUMBER_USD_MONTH * USD_INR
 
 
 @dataclass(frozen=True)
@@ -163,7 +164,7 @@ def print_packs(title: str, packs: list[Pack]) -> None:
 def main() -> None:
     print("COST OF ONE AI CALL MINUTE (INR)")
     print(f"  inbound   {INBOUND:5.2f}")
-    print(f"  outbound  {OUTBOUND:5.2f}   (carrier is {TWILIO_OUT_MOBILE_USD * USD_INR:.2f} of it)")
+    print(f"  outbound  {OUTBOUND:5.2f}   (carrier is {CARRIER_OUT_MOBILE_USD * USD_INR:.2f} of it)")
     print(f"  blended   {BLENDED:5.2f}   ({INBOUND_SHARE:.0%} inbound)")
     print(f"  number rental {NUMBER_INR:.0f}/month each; infra {INFRA_INR_MONTH:,.0f}/month fixed\n")
 
@@ -196,8 +197,8 @@ def main() -> None:
     print(f"\nBREAK-EVEN: fixed infra {fixed_need:,.0f}/month is covered by about "
           f"{fixed_need / (PLANS[0].price * (1 - 0.5)):.1f} Starter customers at 50% margin")
 
-    # Cheapest minute we can sell without losing money. Twilio outbound to an Indian
-    # mobile is most of the outbound cost, so a call that does not use Twilio (the
+    # Cheapest minute we can sell without losing money. Carrier outbound to an Indian
+    # mobile is most of the outbound cost, so a call that does not use a platform-paid line (the
     # browser, or the workspace's own Exotel number) drops the carrier and the media
     # surcharge. Sarvam's bundled voice-agent minute is ₹3.50 plus ₹0.40 telephony,
     # which is dearer than buying the speech APIs ourselves.
@@ -206,10 +207,10 @@ def main() -> None:
         LLM_IN_TOKENS_PER_TURN * LLM_IN_INR_PER_M + LLM_OUT_TOKENS_PER_TURN * LLM_OUT_INR_PER_M
     ) / 1_000_000
     own_line = speech + llm
-    print("\nCHEAPEST MINUTE (INR), no Twilio")
+    print("\nCHEAPEST MINUTE (INR), no platform carrier")
     print(f"  speech {speech:.2f} + language model {llm:.2f} = {own_line:.2f} to serve")
     print(f"  charge 2.50  (wallet OWN_LINE_PAISE); margin {(2.50 - own_line) / 2.50:.0%} before the payment fee")
-    print(f"  Twilio outbound still costs {OUTBOUND:.2f} to serve, so those rates stay at ₹8–9")
+    print(f"  Platform carrier outbound still costs {OUTBOUND:.2f} to serve, so those rates stay at ₹8–9")
     print("  Sarvam voice-agent bundle is 3.50 plus 0.40 telephony = 3.90, dearer than this")
 
 

@@ -19,7 +19,7 @@ from packages.database.mixins import TenantScopedMixin, TimestampMixin, UUIDPrim
 
 # Values of ChannelSettings.channel. A plain string (not a Postgres enum) so a
 # new channel never needs a type migration.
-SETTINGS_CHANNELS = ("sms", "email", "web_chat", "web_form", "voicemail")
+SETTINGS_CHANNELS = ("sms", "email", "web_chat", "web_form")
 
 
 class ChannelSettings(Base, UUIDPrimaryKeyMixin, TenantScopedMixin, TimestampMixin):
@@ -66,7 +66,7 @@ class ChannelThread(Base, UUIDPrimaryKeyMixin, TenantScopedMixin, TimestampMixin
     external_id: Mapped[str] = mapped_column(String(255), nullable=False)
     # Where replies go: phone number / email address / PSID.
     contact_address: Mapped[str | None] = mapped_column(String(255))
-    # Our side: the Twilio number / Facebook page id the thread arrived on.
+    # Our side: the phone number / Facebook page id the thread arrived on.
     via_address: Mapped[str | None] = mapped_column(String(255))
     subject: Mapped[str | None] = mapped_column(String(255))
     last_read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

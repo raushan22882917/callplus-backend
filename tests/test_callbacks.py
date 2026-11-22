@@ -100,7 +100,7 @@ async def _setup(db: AsyncSession) -> tuple[Tenant, Customer, Call]:
             tenant_id=tenant.id,
             e164_number="+919800011111",
             ai_agent_id=agent.id,
-            provider="twilio",
+            provider="exotel",
         )
     )
     customer = Customer(tenant_id=tenant.id, name="Asha", phone="+919800000001")
@@ -203,10 +203,11 @@ async def test_the_callback_is_placed_when_due_with_a_reason_and_retried_if_unan
     await db_session.commit()
 
     placed: list[dict] = []
-    monkeypatch.setattr(
-        outbound_call, "place_outbound_call", lambda **kw: placed.append(kw) or "CA1"
-    )
-    monkeypatch.setattr(outbound_call, "get_twilio_credentials", _async(None))
+    async def dial(db, call):
+        placed.append({"to": call.to_number, "from_": call.from_number})
+        return "CA1"
+
+    monkeypatch.setattr(outbound_call.exotel, "place_outbound_call", dial)
 
     follow_up = (
         await db_session.execute(select(FollowUp).where(FollowUp.tenant_id == tenant.id))
@@ -245,6 +246,11 @@ async def test_an_indian_number_is_called_from_exotel_when_the_workspace_has_one
     from app.services import exotel
 
     tenant, _customer, _call = await _setup(db_session)
+    # The setup number is an older, non-Exotel row: calls switch to the workspace's ExoPhone.
+    old = (
+        await db_session.execute(select(PhoneNumber).where(PhoneNumber.e164_number == "+919800011111"))
+    ).scalar_one()
+    old.provider = "twilio"
     db_session.add(
         PhoneNumber(tenant_id=tenant.id, e164_number="+912233445566", provider="exotel")
     )
@@ -284,10 +290,11 @@ async def test_a_missed_inbound_is_called_back_once_and_a_voicemail_is_not(
     await db_session.commit()
 
     placed: list[dict] = []
-    monkeypatch.setattr(
-        outbound_call, "place_outbound_call", lambda **kw: placed.append(kw) or "CA-back"
-    )
-    monkeypatch.setattr(outbound_call, "get_twilio_credentials", _async(None))
+    async def dial(db, call):
+        placed.append({"to": call.to_number, "from_": call.from_number})
+        return "CA-back"
+
+    monkeypatch.setattr(outbound_call.exotel, "place_outbound_call", dial)
 
     assert await callbacks.recover_missed_calls(db_session) == 1
     assert placed and placed[0]["to"] == customer.phone

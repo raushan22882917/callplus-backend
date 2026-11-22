@@ -1,6 +1,6 @@
 """Ends a Call row exactly once, regardless of which of three independent
-paths notices the call is over first: the caller hanging up (Twilio's status
-webhook, app/api/v1/telephony.py), the realtime gateway's own Twilio "stop"
+paths notices the call is over first: the carrier's status callback
+(app/api/v1/exotel_webhooks.py), the realtime gateway's own media-stream "stop"
 event (app/api/v1/internal.py's /end), or the platform proactively hanging
 up (max call duration / no-response exhausted, .../finalize). All three call
 this instead of writing to the Call row directly, so CALL_ENDED workflows
@@ -41,7 +41,7 @@ async def finalize_call(
 ) -> bool:
     """Returns False (no-op) if the call was already finalized.
 
-    When a caller hangs up, Twilio's status webhook and the gateway's /end arrive within
+    When a caller hangs up, the carrier's status callback and the gateway's /end arrive within
     milliseconds of each other, each in its own session. A plain "is it finished yet?" check let both
     pass and finalize twice (duplicate CALL_ENDED events, webhooks, summaries, surveys). The row lock
     makes the second one wait for the first to commit and then see the call as finished."""

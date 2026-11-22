@@ -151,7 +151,7 @@ async def test_a_payment_for_the_wrong_amount_or_provider_credits_nothing() -> N
         buy = await _purchase(db, tenant.id, ["call"])
         total, order = buy.total_paise, buy.provider_order_id
         assert await packs.credit_paid_order(db, order_id=order, payment_id="p", paid_paise=total - 1, provider="razorpay") is None
-        assert await packs.credit_paid_order(db, order_id=order, payment_id="p", paid_paise=total, provider="paypal") is None
+        assert await packs.credit_paid_order(db, order_id=order, payment_id="p", paid_paise=total, provider="paypal") is None  # an old provider is never credited
         assert await packs.credit_paid_order(db, order_id="order_unknown", payment_id="p", paid_paise=total, provider="razorpay") is None
         assert await packs.credit_paid_order(db, order_id=order, payment_id="", paid_paise=total, provider="razorpay") is None
         await db.refresh(tenant)

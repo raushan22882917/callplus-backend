@@ -10,19 +10,18 @@ from packages.database.mixins import TenantScopedMixin, TimestampMixin, UUIDPrim
 
 
 class PhoneNumber(Base, UUIDPrimaryKeyMixin, TenantScopedMixin, TimestampMixin):
-    """A phone number the platform's Twilio account owns, assigned to a tenant
-    and (optionally) routed to one of that tenant's AI agents. Inbound-call
-    routing looks a number up here to find tenant_id — this is the only place
-    tenant_id is derived from an inbound webhook rather than a JWT."""
+    """A tenant's ExoPhone, (optionally) routed to one of that tenant's AI
+    agents. Inbound-call routing looks a number up here to find the agent.
+    Rows from before the move to Exotel may still carry another provider; they
+    are listed but no call is placed or answered through them."""
 
     __tablename__ = "phone_numbers"
 
     e164_number: Mapped[str] = mapped_column(String(20), unique=True, nullable=False, index=True)
-    provider: Mapped[str] = mapped_column(String(20), default="twilio", nullable=False)
+    provider: Mapped[str] = mapped_column(String(20), default="exotel", nullable=False)
     provider_sid: Mapped[str | None] = mapped_column(String(64))
-    # True when this platform bought the number on its own Twilio account.
-    # Deleting the row then releases it at Twilio. A number the tenant brought
-    # themselves stays False, so unregistering it does not delete their number.
+    # True for numbers the platform once bought on its own carrier account.
+    # Kept for old rows; numbers are no longer bought through CallPlus.
     platform_owned: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default="false", nullable=False
     )

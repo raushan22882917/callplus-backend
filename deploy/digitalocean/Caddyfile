@@ -33,7 +33,7 @@
 	}
 }
 
-# Twilio's live-call audio stream (a WebSocket; Caddy proxies upgrades by itself)
+# The carriers' live-call audio stream (a WebSocket; Caddy proxies upgrades by itself)
 {$REALTIME_DOMAIN} {
 	# /statz (calls now, peak, turned away) is for the server itself, not the internet
 	respond /statz 404

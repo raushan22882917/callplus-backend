@@ -1,8 +1,9 @@
 """Cloning a voice for the workspace's AI agents.
 
 A person records themselves reading a short passage (or uploads a recording), after agreeing to a consent statement.
-The recording goes to ElevenLabs, which returns a voice id; the voice then appears in the agent's voice list. See
-app/services/voice_clones.py for the consent text and the rule about whose voices a workspace may use.
+The recording goes to Sarvam, which returns a voice id; the voice then appears in the agent's voice list. See
+app/services/voice_clones.py for the consent text and the rule about whose voices a workspace may use. Voices cloned
+with ElevenLabs before it was removed still list and delete; they cannot be previewed or used on calls.
 """
 
 import os
@@ -13,17 +14,13 @@ from app.core.audit import log_audit_event
 from app.core.config import get_settings
 from app.core.deps import RequestContext, get_db, require_permission
 from app.core.permissions import Permissions
-from app.integrations import managed
 from app.integrations.credentials import key_for_source, resolve_key
-from app.integrations.providers import ELEVENLABS, SARVAM
+from app.integrations.providers import SARVAM
 from app.integrations.speech_providers import (
     SARVAM_CLONE_LANGUAGES,
     SpeechProviderError,
-    create_instant_clone,
     create_sarvam_clone,
-    delete_elevenlabs_voice,
     delete_sarvam_voice,
-    elevenlabs_preview,
     sarvam_clone_preview,
 )
 from app.services import channels as rate
@@ -38,7 +35,11 @@ from packages.database.models import AIAgent, VoiceClone
 
 router = APIRouter(prefix="/voice-clones", tags=["voice-clones"])
 
-PROVIDERS = (ELEVENLABS, SARVAM)
+PROVIDERS = (SARVAM,)  # the provider field stays so clients that send it keep working
+LEGACY_VOICE_MESSAGE = (
+    "This voice was cloned with ElevenLabs, which CallPlus no longer uses. Agents that had it speak with the default "
+    "Sarvam voice. Delete it and clone the voice again with Sarvam."
+)
 PREVIEW_DEFAULT = "Hello, this is how I will sound when I answer your calls. How can I help you today?"
 
 
@@ -66,7 +67,7 @@ class PreviewRequest(BaseModel):
 
 @router.get("/script")
 async def consent_and_script(
-    provider: str = Query(default=ELEVENLABS),
+    provider: str = Query(default=SARVAM),
     ctx: RequestContext = Depends(require_permission(Permissions.AGENTS_READ)),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
@@ -75,7 +76,12 @@ async def consent_and_script(
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Unknown voice provider.")
     _key, source = await resolve_key(db, ctx.tenant_id, provider)
     settings = get_settings()
-    used = (await db.execute(select(func.count()).select_from(VoiceClone).where(VoiceClone.tenant_id == ctx.tenant_id))).scalar_one()
+    # Old ElevenLabs rows take no slot on a Sarvam account, so only Sarvam voices count.
+    used = (
+        await db.execute(
+            select(func.count()).select_from(VoiceClone).where(VoiceClone.tenant_id == ctx.tenant_id, VoiceClone.provider == SARVAM)
+        )
+    ).scalar_one()
     return {
         "provider": provider,
         "version": vc.CONSENT_VERSION,
@@ -87,8 +93,8 @@ async def consent_and_script(
         "source": source or None,
         "limit": settings.voice_clones_managed_cap if source == "managed" else settings.voice_clones_own_cap,
         "used": used,
-        # Sarvam needs the language the voice will speak; ElevenLabs works it out.
-        "languages": SARVAM_CLONE_LANGUAGES if provider == SARVAM else None,
+        # The languages the voice may speak; the speaker picks one.
+        "languages": SARVAM_CLONE_LANGUAGES,
     }
 
 
@@ -111,15 +117,14 @@ async def create_clone(
     consent_version: str = Form(...),
     duration_seconds: float = Form(...),
     language: str | None = Form(default=None, max_length=10),
-    provider: str = Form(default=ELEVENLABS),
-    remove_background_noise: bool = Form(default=False),
+    provider: str = Form(default=SARVAM),
     file: UploadFile = File(...),
     ctx: RequestContext = Depends(require_permission(Permissions.AGENTS_MANAGE)),
     db: AsyncSession = Depends(get_db),
 ) -> VoiceClone:
     if provider not in PROVIDERS:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Unknown voice provider.")
-    if provider == SARVAM and language not in SARVAM_CLONE_LANGUAGES:
+    if language not in SARVAM_CLONE_LANGUAGES:
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_ENTITY,
             "Choose the language this voice will speak (Sarvam voices speak Indian languages and English).",
@@ -154,7 +159,9 @@ async def create_clone(
     cap = settings.voice_clones_managed_cap if source == "managed" else settings.voice_clones_own_cap
     used = (
         await db.execute(
-            select(func.count()).select_from(VoiceClone).where(VoiceClone.tenant_id == ctx.tenant_id, VoiceClone.key_source == source)
+            select(func.count())
+            .select_from(VoiceClone)
+            .where(VoiceClone.tenant_id == ctx.tenant_id, VoiceClone.provider == SARVAM, VoiceClone.key_source == source)
         )
     ).scalar_one()
     if used >= cap:
@@ -167,27 +174,14 @@ async def create_clone(
 
     shown = f"{name.strip()} ({str(ctx.tenant_id)[:8]})" if source == "managed" else name.strip()
     try:
-        if provider == SARVAM:
-            voice_id = await create_sarvam_clone(
-                key,
-                name=shown,
-                audio=audio,
-                filename=file.filename or "voice.wav",
-                content_type=file.content_type or "audio/wav",
-                language=language or "",
-            )
-            needs_verification = False
-        else:
-            voice_id, needs_verification = await create_instant_clone(
-                key,
-                name=shown,
-                audio=audio,
-                filename=file.filename or "voice.wav",
-                content_type=file.content_type or "audio/wav",
-                description=f"Voice of {speaker_name.strip()}, cloned with their consent in CallPlus.",
-                labels={"language": language} if language else None,
-                remove_background_noise=remove_background_noise,
-            )
+        voice_id = await create_sarvam_clone(
+            key,
+            name=shown,
+            audio=audio,
+            filename=file.filename or "voice.wav",
+            content_type=file.content_type or "audio/wav",
+            language=language or "",
+        )
     except SpeechProviderError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
 
@@ -199,8 +193,8 @@ async def create_clone(
         speaker_name=speaker_name.strip(),
         language=language,
         key_source=source,
-        status="needs_verification" if needs_verification else "ready",
-        requires_verification=needs_verification,
+        status="ready",
+        requires_verification=False,
         sample_seconds=int(duration_seconds),
         consent_version=vc.CONSENT_VERSION,
         consent_text=vc.consent_text(provider),
@@ -238,6 +232,8 @@ async def preview_clone(
     db: AsyncSession = Depends(get_db),
 ) -> Response:
     clone = await _mine(db, ctx.tenant_id, clone_id)
+    if clone.provider != SARVAM:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, LEGACY_VOICE_MESSAGE)
     if await rate.hit_rate_limit(f"voiceclone-preview:{ctx.tenant_id}", limit=20, window_seconds=60):
         raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Too many previews; wait a moment.")
     key = await key_for_source(db, ctx.tenant_id, clone.provider, clone.key_source)
@@ -246,21 +242,10 @@ async def preview_clone(
             status.HTTP_422_UNPROCESSABLE_ENTITY, f"The {vc.PROVIDER_NAMES[clone.provider]} account for this voice is not connected."
         )
     try:
-        if clone.provider == SARVAM:
-            audio = await sarvam_clone_preview(key, clone.provider_voice_id, payload.text.strip(), clone.language)
-        else:
-            model = await _own_model(db, ctx.tenant_id) if clone.key_source == "own" else get_settings().elevenlabs_model
-            audio = await elevenlabs_preview(key, clone.provider_voice_id, payload.text.strip(), model)
+        audio = await sarvam_clone_preview(key, clone.provider_voice_id, payload.text.strip(), clone.language)
     except SpeechProviderError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
     return Response(content=audio, media_type="audio/mpeg", headers={"Cache-Control": "no-store"})
-
-
-async def _own_model(db: AsyncSession, tenant_id: uuid.UUID) -> str:
-    from app.integrations.credentials import _connected_integration
-
-    connected = await _connected_integration(db, tenant_id, ELEVENLABS)
-    return ((connected[0].config or {}).get("model") or "") if connected else ""
 
 
 @router.delete("/{clone_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -270,6 +255,12 @@ async def delete_clone(
     db: AsyncSession = Depends(get_db),
 ) -> None:
     clone = await _mine(db, ctx.tenant_id, clone_id)
+    if clone.provider != SARVAM:
+        # Made with ElevenLabs before it was removed. CallPlus no longer talks to ElevenLabs, so only the record is
+        # removed; the voice stays on that ElevenLabs account until someone deletes it there. No agent speaks with
+        # it any more (they use the default Sarvam voice), so nothing blocks the delete.
+        await _forget(db, ctx, clone)
+        return
     using = (
         await db.execute(
             select(AIAgent.name).where(
@@ -287,15 +278,16 @@ async def delete_clone(
     key = await key_for_source(db, ctx.tenant_id, clone.provider, clone.key_source)
     if key:
         try:
-            if clone.provider == SARVAM:
-                await delete_sarvam_voice(key, clone.provider_voice_id)
-            else:
-                await delete_elevenlabs_voice(key, clone.provider_voice_id)
+            await delete_sarvam_voice(key, clone.provider_voice_id)
         except SpeechProviderError as exc:
             raise HTTPException(
                 status.HTTP_502_BAD_GATEWAY,
                 f"The voice could not be removed from {vc.PROVIDER_NAMES[clone.provider]} yet ({exc}). Try again.",
             ) from exc
+    await _forget(db, ctx, clone)
+
+
+async def _forget(db: AsyncSession, ctx: RequestContext, clone: VoiceClone) -> None:
     await log_audit_event(
         db,
         tenant_id=ctx.tenant_id,
@@ -303,7 +295,7 @@ async def delete_clone(
         action="voice_clone.deleted",
         resource_type="voice_clone",
         resource_id=clone.id,
-        extra={"speaker_name": clone.speaker_name},
+        extra={"speaker_name": clone.speaker_name, "provider": clone.provider},
     )
     await db.delete(clone)
     await db.commit()

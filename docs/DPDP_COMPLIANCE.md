@@ -49,7 +49,7 @@ India's Digital Personal Data Protection Act, 2023 and the DPDP Rules, 2025 (not
 
 | Service | What it sees | Why |
 |---|---|---|
-| Twilio | Phone numbers, call audio and metadata, SMS content | Telephony and SMS |
+| Exotel (the workspace's own account) | Phone numbers, call audio and metadata | Telephony |
 | Sarvam AI | Call and chat text (speech-to-text, language model) | AI conversations |
 | Meta (WhatsApp Cloud API), if you enable it | WhatsApp numbers and messages | WhatsApp channel |
 | Razorpay, if you enable it | Customer name, phone and payment details | Payment links |

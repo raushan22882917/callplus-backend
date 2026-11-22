@@ -24,7 +24,6 @@ dependencies = [
     "razorpay>=2.0.1",
     "redis>=8.1.0",
     "sqlalchemy>=2.0",
-    "twilio>=9.11.1",
     "uvicorn[standard]>=0.53.0",
 ]
 

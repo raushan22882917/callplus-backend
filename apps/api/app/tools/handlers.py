@@ -34,7 +34,7 @@ def _normalize_e164(phone: str) -> str:
     """Sarvam's chat model reliably drops the leading '+' from phone number
     tool arguments even when given one and told to use E.164 (verified
     against a live call) — customers.phone is always stored with it (that's
-    what Twilio's From field arrives as), so lookups need this or they
+    what the carrier's caller number is stored as), so lookups need this or they
     silently miss every match."""
     digits = phone.strip()
     return digits if digits.startswith("+") else f"+{digits}"
@@ -420,10 +420,10 @@ async def create_customer_payment_link(
 
 async def transfer_call(ctx: ToolContext, *, reason: str) -> dict:
     """Signals the turn orchestrator to end the AI portion of the call and
-    hand off to a human. The actual Twilio-side call redirect happens in
-    app/api/v1/internal.py, which is the only place with the call's
-    provider_call_sid and Twilio REST access — this handler just records
-    intent, it never talks to Twilio directly."""
+    hand off to a human. The handoff itself is recorded in
+    app/api/v1/internal.py's /finalize once the gateway has spoken the
+    handoff message — this handler just records intent, it never talks to
+    the carrier directly."""
     return {"transfer_requested": True, "reason": reason}
 
 

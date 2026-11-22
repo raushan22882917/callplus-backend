@@ -4,8 +4,6 @@ import asyncio
 import uuid
 from datetime import UTC, datetime, timedelta
 
-import pytest
-from app.integrations.twilio_client import CallNotLiveError, TwilioClientError
 from app.services import call_finalize, call_reaper
 from httpx import AsyncClient
 from sqlalchemy import func, select
@@ -22,8 +20,6 @@ async def _tenant(client: AsyncClient, slug: str) -> uuid.UUID:
     assert resp.status_code == 201, resp.text
     async with session_scope() as db:
         return (await db.execute(select(Tenant.id).where(Tenant.slug == slug))).scalar_one()
-
-
 
 
 async def _call(tenant_id, *, status, age_minutes, sid="CA123", started=True) -> Call:
@@ -66,20 +62,6 @@ async def test_two_hangup_signals_at_once_finalize_the_call_only_once(client: As
     assert await _ended_events(call.id) == 1
 
 
-@pytest.fixture
-def twilio(monkeypatch: pytest.MonkeyPatch):
-    state = {"outcome": ("completed", 95), "error": None, "hung_up": []}
-
-    def fetch(*, call_sid, credentials=None):
-        if state["error"]:
-            raise state["error"]
-        return state["outcome"]
-
-    monkeypatch.setattr(call_reaper, "fetch_call_outcome", fetch)
-    monkeypatch.setattr(call_reaper, "redirect_call", lambda **kw: state["hung_up"].append(kw["call_sid"]))
-    return state
-
-
 async def _reap():
     async with session_scope() as db:
         return await call_reaper.reap_stuck_calls(db)
@@ -90,11 +72,11 @@ async def _status(call_id) -> Call:
         return await db.get(Call, call_id)
 
 
-async def test_a_call_twilio_says_finished_is_closed_with_twilios_duration(client: AsyncClient, twilio):
+async def test_an_overdue_call_is_closed_by_age(client: AsyncClient):
     tenant_id = await _tenant(client, "reap-done")
-    call = await _call(tenant_id, status=CallStatus.IN_PROGRESS, age_minutes=60)
+    call = await _call(tenant_id, status=CallStatus.IN_PROGRESS, age_minutes=60, sid="ex-done")
     result = await _reap()
-    assert (result.checked, result.finalized) == (1, 1)
+    assert (result.checked, result.finalized, result.still_live) == (1, 1, 1)
     row = await _status(call.id)
     assert row.status == CallStatus.COMPLETED and row.ended_at is not None
 
@@ -113,52 +95,26 @@ def test_exotel_callback_token_does_not_follow_the_login_key(monkeypatch):
     assert exotel.status_token_ok(call_id, token) is False
 
 
-async def test_an_exotel_call_is_not_closed_without_exotel_saying_so(client: AsyncClient, twilio):
-    tenant_id = await _tenant(client, "reap-exotel")
-    call = await _call(
-        tenant_id, status=CallStatus.IN_PROGRESS, age_minutes=60, sid="exotel-sid-1", started=True
-    )
-    assert (await _reap()).finalized == 0
-    assert (await _status(call.id)).status == CallStatus.IN_PROGRESS
+async def test_recent_calls_are_left_alone(client: AsyncClient):
     tenant_id = await _tenant(client, "reap-recent")
-    live = await _call(tenant_id, status=CallStatus.IN_PROGRESS, age_minutes=4)
-    ringing = await _call(tenant_id, status=CallStatus.RINGING, age_minutes=1, sid="CA2", started=False)
+    live = await _call(tenant_id, status=CallStatus.IN_PROGRESS, age_minutes=4, sid="ex-live")
+    ringing = await _call(tenant_id, status=CallStatus.RINGING, age_minutes=1, sid="ex-ring", started=False)
     assert (await _reap()).checked == 0
     assert (await _status(live.id)).status == CallStatus.IN_PROGRESS
     assert (await _status(ringing.id)).status == CallStatus.RINGING
 
 
-async def test_a_call_that_never_connected_is_failed_or_no_answer(client: AsyncClient, twilio):
-    tenant_id = await _tenant(client, "reap-ring")
-    twilio["outcome"] = ("no-answer", None)
-    call = await _call(tenant_id, status=CallStatus.RINGING, age_minutes=20, started=False)
-    await _reap()
-    assert (await _status(call.id)).status == CallStatus.NO_ANSWER
+async def test_a_call_within_its_agent_limit_is_left_alone(client: AsyncClient):
+    tenant_id = await _tenant(client, "reap-within")
+    call = await _call(tenant_id, status=CallStatus.IN_PROGRESS, age_minutes=20, sid="ex-within")
+    assert (await _reap()).finalized == 0
+    assert (await _status(call.id)).status == CallStatus.IN_PROGRESS
 
 
-async def test_a_call_still_running_past_its_limit_is_hung_up_and_closed(client: AsyncClient, twilio):
-    tenant_id = await _tenant(client, "reap-live")
-    twilio["outcome"] = ("in-progress", None)
-    call = await _call(tenant_id, status=CallStatus.IN_PROGRESS, age_minutes=120)
-    result = await _reap()
-    assert result.still_live == 1 and twilio["hung_up"] == ["CA123"]
-    assert (await _status(call.id)).status == CallStatus.COMPLETED
-
-
-async def test_an_unknown_call_is_closed_by_whether_it_ever_started(client: AsyncClient, twilio):
+async def test_an_overdue_call_is_closed_by_whether_it_ever_started(client: AsyncClient):
     tenant_id = await _tenant(client, "reap-unknown")
-    twilio["error"] = CallNotLiveError("gone")
-    talked = await _call(tenant_id, status=CallStatus.IN_PROGRESS, age_minutes=90, sid="CA-a")
-    never = await _call(tenant_id, status=CallStatus.QUEUED, age_minutes=90, sid="CA-b", started=False)
+    talked = await _call(tenant_id, status=CallStatus.IN_PROGRESS, age_minutes=90, sid="ex-a")
+    never = await _call(tenant_id, status=CallStatus.RINGING, age_minutes=20, sid="ex-b", started=False)
     await _reap()
     assert (await _status(talked.id)).status == CallStatus.COMPLETED
     assert (await _status(never.id)).status == CallStatus.FAILED
-
-
-async def test_when_twilio_cannot_be_asked_the_call_is_kept_for_the_next_sweep(client: AsyncClient, twilio):
-    tenant_id = await _tenant(client, "reap-retry")
-    twilio["error"] = TwilioClientError("temporarily down")
-    call = await _call(tenant_id, status=CallStatus.IN_PROGRESS, age_minutes=90)
-    result = await _reap()
-    assert result.finalized == 0
-    assert (await _status(call.id)).status == CallStatus.IN_PROGRESS

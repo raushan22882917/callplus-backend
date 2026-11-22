@@ -1,44 +1,29 @@
-"""Tenant self-service connection of their own (BYO) Twilio account or
+"""Tenant self-service connection of their own Exotel account or
 Sarvam API key. Connecting one here means every call/message/turn for this
 tenant uses their credentials instead of the platform's shared ones — see
 app/integrations/credentials.py for where that's resolved."""
 
-import asyncio
 import uuid
 
-from app.core.crypto import encrypt_secret
 from app.core.audit import log_audit_event
+from app.core.crypto import encrypt_secret
 from app.core.deps import RequestContext, get_db, require_permission
 from app.core.permissions import Permissions
-from app.integrations.credentials import (
-    OWN_ACCOUNT_MESSAGE,
-    TwilioCredentials,
-    get_provider_key,
-    get_twilio_credentials,
-    resolve_key,
-)
 from app.integrations import managed, providers
+from app.integrations.credentials import OWN_ACCOUNT_MESSAGE
 from app.integrations.llm import LlmError, check_endpoint, endpoint_from
 from app.integrations.sarvam import SarvamAPIError, check_api_key
-from app.integrations.speech_providers import (
-    SpeechProviderError,
-    check_deepgram_key,
-    check_elevenlabs_key,
-    elevenlabs_voices,
-)
-from app.integrations.twilio_client import check_account
+from app.integrations.speech_providers import SpeechProviderError, check_deepgram_key
 from app.schemas.integration import (
-    ConnectEmailSenderRequest,
     ConnectDeepgramRequest,
-    ConnectElevenLabsRequest,
+    ConnectEmailSenderRequest,
     ConnectExotelRequest,
     ConnectLlmRequest,
     ConnectSarvamRequest,
-    SetProviderModeRequest,
-    ConnectTwilioRequest,
     ExotelOutboundRequest,
     ExotelSetup,
     IntegrationRead,
+    SetProviderModeRequest,
 )
 from app.services import connection_health
 from app.services import exotel as exotel_service
@@ -51,7 +36,6 @@ from packages.database.models import (
     IntegrationCredential,
     IntegrationStatus,
     Tenant,
-    VoiceClone,
     WhatsAppAccount,
 )
 
@@ -138,7 +122,6 @@ async def included_services(
     )
     return {
         "exotel": await _owns(db, ctx.tenant_id, "exotel"),
-        "twilio": await _owns(db, ctx.tenant_id, "twilio"),
         "sarvam": await _owns(db, ctx.tenant_id, "sarvam"),
         "whatsapp": whatsapp.first() is not None,
     }
@@ -162,12 +145,6 @@ async def setup_status(
             ),
         },
         {
-            "id": "twilio",
-            "connected": connected["twilio"],
-            "title": "Twilio",
-            "detail": "Connect your own Twilio account if you call from a Twilio number or send SMS.",
-        },
-        {
             "id": "sarvam",
             "connected": connected["sarvam"],
             "title": "Sarvam voice",
@@ -180,17 +157,17 @@ async def setup_status(
             "detail": "Connect your own WhatsApp Business number.",
         },
     ]
-    calls_ready = connected["exotel"] or connected["twilio"]
+    calls_ready = connected["exotel"]
     # CallPlus's Sarvam key is enough. An own key is the other price, not a requirement.
     sarvam_ready = connected["sarvam"] or managed.available("sarvam")
     if managed.available("sarvam") and not connected["sarvam"]:
-        items[2]["connected"] = True
-        items[2]["detail"] = (
+        items[1]["connected"] = True
+        items[1]["detail"] = (
             "Included. CallPlus's key is used and each minute comes out of your plan or wallet. "
             "Add your own key only if you want Sarvam to bill you instead."
         )
     elif connected["sarvam"]:
-        items[2]["detail"] = (
+        items[1]["detail"] = (
             "Your key is connected. On it you pay Sarvam and CallPlus does not charge the minutes. "
             "On CallPlus, the minutes come out of your plan or wallet."
         )
@@ -201,31 +178,6 @@ async def setup_status(
         else OWN_ACCOUNT_MESSAGE,
         "items": items,
     }
-
-
-@router.post("/twilio", response_model=IntegrationRead, status_code=status.HTTP_201_CREATED)
-async def connect_twilio(
-    payload: ConnectTwilioRequest,
-    ctx: RequestContext = Depends(require_permission(Permissions.INTEGRATIONS_MANAGE)),
-    db: AsyncSession = Depends(get_db),
-) -> Integration:
-    # Check with Twilio first: saving details Twilio will refuse only produces a false "Connected".
-    ok, message = await asyncio.to_thread(
-        check_account,
-        TwilioCredentials(account_sid=payload.account_sid, auth_token=payload.auth_token),
-    )
-    if not ok:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, message)
-    integration = await _upsert_integration(
-        db,
-        tenant_id=ctx.tenant_id,
-        provider="twilio",
-        config={"account_sid": payload.account_sid},
-        secret=payload.auth_token,
-    )
-    await db.commit()
-    await db.refresh(integration)
-    return integration
 
 
 @router.post("/email-sender", response_model=IntegrationRead, status_code=status.HTTP_201_CREATED)
@@ -273,17 +225,6 @@ async def connections_health(
     return await connection_health.check_all(db, ctx.tenant_id, force=force)
 
 
-@router.get("/twilio/status")
-async def twilio_status(
-    ctx: RequestContext = Depends(require_permission(Permissions.INTEGRATIONS_READ)),
-    db: AsyncSession = Depends(get_db),
-) -> dict[str, object]:
-    """Would Twilio accept a call from this workspace right now? Uses the workspace's own account
-    if it saved one, otherwise the platform's."""
-    ok, message = await asyncio.to_thread(check_account, await get_twilio_credentials(db, ctx.tenant_id))
-    return {"ok": ok, "message": message}
-
-
 @router.post("/sarvam", response_model=IntegrationRead, status_code=status.HTTP_201_CREATED)
 async def connect_sarvam(
     payload: ConnectSarvamRequest,
@@ -302,75 +243,13 @@ async def connect_sarvam(
     return integration
 
 
-ELEVENLABS_DEFAULT_MODEL = "eleven_flash_v2_5"
-
-
-@router.post("/elevenlabs", response_model=IntegrationRead, status_code=status.HTTP_201_CREATED)
-async def connect_elevenlabs(
-    payload: ConnectElevenLabsRequest,
-    ctx: RequestContext = Depends(require_permission(Permissions.INTEGRATIONS_MANAGE)),
-    db: AsyncSession = Depends(get_db),
-) -> Integration:
-    """Bring your own ElevenLabs account so agents can speak in its voices, in dozens of languages."""
-    try:
-        await check_elevenlabs_key(payload.api_key)
-    except SpeechProviderError as exc:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
-    integration = await _upsert_integration(
-        db,
-        tenant_id=ctx.tenant_id,
-        provider=providers.ELEVENLABS,
-        config={"model": (payload.model or ELEVENLABS_DEFAULT_MODEL).strip()},
-        secret=payload.api_key.strip(),
-    )
-    await db.commit()
-    await db.refresh(integration)
-    return integration
-
-
-@router.get("/elevenlabs/voices")
-async def list_elevenlabs_voices(
-    ctx: RequestContext = Depends(require_permission(Permissions.INTEGRATIONS_MANAGE)),
-    db: AsyncSession = Depends(get_db),
-) -> list[dict]:
-    """The voices an agent can speak with: the library, plus this workspace's own cloned voices. On CallPlus's shared
-    account only premade voices are listed, because the account also holds other workspaces' clones."""
-    key, source = await resolve_key(db, ctx.tenant_id, providers.ELEVENLABS)
-    if not key:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Connect your ElevenLabs account first.")
-    clones = (
-        await db.execute(select(VoiceClone).where(VoiceClone.tenant_id == ctx.tenant_id).order_by(VoiceClone.created_at.desc()))
-    ).scalars().all()
-    mine = [
-        {
-            "voice_id": c.provider_voice_id,
-            "name": f"{c.name} (cloned)",
-            "category": "cloned",
-            "labels": {"language": c.language} if c.language else {},
-            "preview_url": None,
-            "clone_id": str(c.id),
-        }
-        for c in clones
-    ]
-    try:
-        voices = await elevenlabs_voices(key)
-    except SpeechProviderError as exc:
-        if mine:  # a key that cannot list voices can still speak with the ones we made
-            return mine
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
-    if source == "managed":
-        voices = [v for v in voices if (v.get("category") or "") == "premade"]
-    own_ids = {m["voice_id"] for m in mine}
-    return mine + [v for v in voices if v["voice_id"] not in own_ids]
-
-
 @router.post("/deepgram", response_model=IntegrationRead, status_code=status.HTTP_201_CREATED)
 async def connect_deepgram(
     payload: ConnectDeepgramRequest,
     ctx: RequestContext = Depends(require_permission(Permissions.INTEGRATIONS_MANAGE)),
     db: AsyncSession = Depends(get_db),
 ) -> Integration:
-    """Bring your own Deepgram account so agents can hear callers in dozens of languages."""
+    """Bring your own Deepgram account so agents can hear callers with it instead of Sarvam."""
     try:
         await check_deepgram_key(payload.api_key)
     except SpeechProviderError as exc:
@@ -410,8 +289,7 @@ async def connect_llm(
 
 MODE_LABELS = {
     providers.SARVAM: "Sarvam (India voice and replies)",
-    providers.DEEPGRAM: "Deepgram (hearing, worldwide)",
-    providers.ELEVENLABS: "ElevenLabs (voices, worldwide)",
+    providers.DEEPGRAM: "Deepgram (hearing)",
     providers.LLM: "Language model",
 }
 
@@ -504,10 +382,7 @@ async def provider_catalogue(
     return {
         "stt": [{"id": k, "label": v, "connected": usable(k)} for k, v in providers.STT_PROVIDERS.items()],
         "tts": [{"id": k, "label": v, "connected": usable(k)} for k, v in providers.TTS_PROVIDERS.items()],
-        "languages": {
-            "indian": providers.SARVAM_LANGUAGES,
-            "international": providers.INTERNATIONAL_LANGUAGES,
-        },
+        "languages": {"indian": providers.SARVAM_LANGUAGES},
         "llm_presets": {k: {"label": v["label"], "model": v["model"], "url": v["url"]} for k, v in providers.LLM_PRESETS.items()},
         "llm": {"connected": llm is not None, "label": (llm or {}).get("label"), "model": (llm or {}).get("model")},
         "modes": list(state.values()),

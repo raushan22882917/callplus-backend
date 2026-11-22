@@ -41,32 +41,24 @@ class Settings(BaseSettings):
     # plane", it does not itself grant a tenant scope.
     internal_service_token: str = "change-me-in-production"
 
-    # Public wss:// URL of the Go realtime gateway's Twilio Media Stream
-    # endpoint, used when building the TwiML for inbound/outbound calls.
+    # Public wss:// URL of the Go realtime gateway's media-stream endpoint
+    # (the Twilio-style protocol path). The Exotel and web-call addresses are
+    # derived from it.
     realtime_ws_url: str = "wss://localhost:9000/ws/twilio"
 
-    twilio_account_sid: str = ""
-    twilio_auth_token: str = ""
-    # Public https:// origin of this FastAPI service, exactly as configured
-    # in Twilio (console webhook URL / the Url we pass when placing outbound
-    # calls) — required for Twilio request-signature validation, which
-    # signs the exact URL Twilio was told to hit.
+    # Public https:// origin of this FastAPI service, used to build the
+    # callback URLs handed to Exotel and other providers.
     public_base_url: str = "http://localhost:8000"
     # Public key of a web chat channel (with voice calls on) that the marketing site's "Talk to the AI" button
     # calls. Empty hides the button.
     web_call_demo_key: str = ""
-    # Where a transfer_call tool invocation redirects the live call to. If
-    # unset, a transfer just speaks the handoff message and hangs up rather
-    # than dialing anywhere — there's no human queue configured by default.
-    transfer_fallback_number: str = ""
-
     # Minimum seconds between consecutive campaign sends, per channel, so a
-    # large broadcast stays under Twilio's calls-per-second and Meta's
+    # large broadcast stays under the carrier's calls-per-second and Meta's
     # messaging throughput limits. Set to 0 to disable (tests do).
     campaign_voice_interval_seconds: float = 1.0
     campaign_whatsapp_interval_seconds: float = 0.2
     campaign_email_interval_seconds: float = 0.3
-    # Transient provider failures (Twilio/Meta errors) are retried this many
+    # Transient provider failures (Exotel/Meta errors) are retried this many
     # times in total per contact, waiting backoff * attempt seconds between
     # tries. Config errors (no phone number, no template) are never retried.
     campaign_max_send_attempts: int = 3
@@ -79,21 +71,19 @@ class Settings(BaseSettings):
     embeddings_api_key: str = ""
     embeddings_model: str = "text-embedding-3-small"
     # ---- "CallPlus" (managed) providers, offered next to a workspace's own account.
-    # Sarvam is offered whenever SARVAM_API_KEY is set (included minutes). Deepgram, ElevenLabs
-    # and a separate language model are offered only when listed below and their key is set.
+    # Sarvam is offered whenever SARVAM_API_KEY is set (included minutes). Deepgram and a separate
+    # language model are offered only when listed below and their key is set.
     deepgram_api_key: str = ""
-    elevenlabs_api_key: str = ""
-    elevenlabs_model: str = "eleven_flash_v2_5"
     managed_llm_api_key: str = ""
     managed_llm_url: str = ""  # an OpenAI-compatible chat-completions address; empty = use Sarvam's model
     managed_llm_model: str = ""
     managed_llm_label: str = "CallPlus AI"
-    # Comma list among: deepgram, elevenlabs, llm. Sarvam does not need to be listed.
+    # Comma list among: deepgram, llm. Sarvam does not need to be listed.
     managed_providers: str = ""
     # What a minute costs us more than a minute on Sarvam, as extra minutes counted against the workspace's plan
-    # or wallet when a call uses that managed provider ("elevenlabs:2" = a call counts three minutes per minute).
+    # or wallet when a call uses that managed provider ("deepgram:2" = a call counts three minutes per minute).
     # Starting points: check them against your providers' invoices.
-    managed_minute_extras: str = "deepgram:0.2,elevenlabs:1.0,llm:0"
+    managed_minute_extras: str = "deepgram:0.2,llm:0"
     # How many cloned voices one workspace may keep. A clone takes a voice slot on the account it is made on, and
     # slots are limited by that account's plan, so CallPlus's own account is rationed more tightly.
     voice_clones_managed_cap: int = 2
@@ -203,17 +193,6 @@ class Settings(BaseSettings):
     razorpay_key_id: str = ""
     razorpay_key_secret: str = ""
     razorpay_webhook_secret: str = ""
-    # PayPal Checkout for wallet top-ups (developer.paypal.com > Apps & Credentials).
-    # Webhook URL: {PUBLIC_BASE_URL}/api/v1/webhooks/payment/paypal
-    # Events: CHECKOUT.ORDER.APPROVED, PAYMENT.CAPTURE.COMPLETED.
-    # paypal_mode is "sandbox" or "live". The client id is public; the secret is not.
-    paypal_client_id: str = ""
-    paypal_client_secret: str = ""
-    paypal_webhook_id: str = ""
-    paypal_mode: str = "sandbox"
-    # Fallback when the live USD to INR rate cannot be read. PayPal collects dollars.
-    # The wallet still credits rupees. The charged order stores the rate it actually used.
-    paypal_inr_per_usd: int = 88
     # Who the GST invoice for a wallet top-up is issued by. The state code (GST numeric,
     # e.g. "08" Rajasthan) decides CGST+SGST (same state) versus IGST (another state).
     seller_legal_name: str = "CallPlus"

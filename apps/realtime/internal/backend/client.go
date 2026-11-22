@@ -80,13 +80,13 @@ type CallConfig struct {
 	NoResponsePrompt         string `json:"no_response_prompt"`
 	NoResponseEndMessage     string `json:"no_response_end_message"`
 
-	// Who hears and speaks for this call. Empty (or "sarvam") means Sarvam, with SarvamAPIKey above.
+	// Who hears and speaks for this call. Empty (or "sarvam") means Sarvam, with SarvamAPIKey above. Sarvam is the
+	// only voice: TTSAPIKey is the key of the account a cloned Sarvam voice was made on.
 	STTProvider string `json:"stt_provider"`
 	STTAPIKey   string `json:"stt_api_key"`
 	STTLanguage string `json:"stt_language"`
 	TTSProvider string `json:"tts_provider"`
 	TTSAPIKey   string `json:"tts_api_key"`
-	TTSModel    string `json:"tts_model"`
 }
 
 func (c *Client) GetCallConfig(callID string) (*CallConfig, error) {

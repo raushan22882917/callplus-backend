@@ -17,11 +17,6 @@ class IntegrationRead(BaseModel):
     created_at: datetime
 
 
-class ConnectTwilioRequest(BaseModel):
-    account_sid: str = Field(min_length=1, max_length=64)
-    auth_token: str = Field(min_length=1)
-
-
 class ConnectEmailSenderRequest(BaseModel):
     """The workspace's own Resend or Brevo account, and the address its customer email comes from."""
 
@@ -33,12 +28,6 @@ class ConnectEmailSenderRequest(BaseModel):
 
 class ConnectSarvamRequest(BaseModel):
     api_key: str = Field(min_length=1)
-
-
-class ConnectElevenLabsRequest(BaseModel):
-    api_key: str = Field(min_length=1)
-    # The speaking model. Flash is the fastest, which matters on a live call.
-    model: str | None = Field(default=None, max_length=80)
 
 
 class ConnectDeepgramRequest(BaseModel):

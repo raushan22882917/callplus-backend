@@ -1,6 +1,7 @@
-"""Manual management of blocked callers. See app/api/v1/telephony.py for
-where a number gets added here automatically (spam protection) and where
-this list is enforced (rejecting a call before it ever creates a Call row)."""
+"""Manual management of blocked callers. See app/services/call_screening.py
+for where a number gets added here automatically (spam protection) and
+app/api/v1/internal_exotel.py for where this list is enforced (rejecting a
+call before it ever creates a Call row)."""
 
 import uuid
 

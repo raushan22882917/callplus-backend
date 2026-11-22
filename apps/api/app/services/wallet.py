@@ -7,9 +7,10 @@ usage events), each charged once through the ledger's unique reference, so a ret
 second worker can never charge twice. The balance may dip below zero by the cost of the
 call that was in progress; the next call is refused until the wallet is topped up.
 
-The rate table is the one place to change prices. Twilio calls keep a margin over today's
-cost (about INR 2.9 inbound and 6.6 outbound per minute, docs/BILLING.md). A browser call
-or a call on the workspace's own Exotel number skips that carrier bill, so it uses
+The rate table is the one place to change prices. Calls on a carrier line the platform pays
+for keep a margin over that cost (about INR 2.9 inbound and 6.6 outbound per minute,
+docs/BILLING.md). A browser call or a call on the workspace's own Exotel number skips that
+carrier bill, so it uses
 OWN_LINE_PAISE, which covers Sarvam speech and the language model (about INR 1.93) and
 nothing else."""
 
@@ -49,16 +50,16 @@ WHATSAPP_MESSAGE_PAISE = 150
 SMS_PAISE = 75
 EMAIL_PAISE = 20
 
-# Browser calls and calls on a number the workspace connected through Exotel. We do not pay
-# Twilio for these. Sarvam pay-as-you-go is about INR 1.93 a minute (speech-to-text 0.49,
+# Browser calls and calls on a number the workspace connected through Exotel. We pay no
+# carrier for these. Sarvam pay-as-you-go is about INR 1.93 a minute (speech-to-text 0.49,
 # Bulbul v3 at 400 characters, language model 0.24). INR 2.50 leaves the payment fee and a
-# thin margin. Do not use this for a Twilio call: outbound to an Indian mobile still costs
-# about INR 6.64 to serve.
+# thin margin. Do not use this for a call on a line the platform pays for: outbound to an
+# Indian mobile still costs about INR 6.64 to serve.
 OWN_LINE_PAISE = 250
 
 # What one unit costs us, in paise, before the payment fee. An India inbound minute is about
 # 294 and an outbound minute about 664 (docs/BILLING.md). The fee is 4% of the price we
-# charge, which covers Razorpay and leaves room for PayPal. After cost and that fee, at
+# charge, which covers Razorpay. After cost and that fee, at
 # least 12% of the price has to remain, or the rate is too low to sell.
 CALL_COST_INBOUND_PAISE = 294
 CALL_COST_OUTBOUND_PAISE = 664
@@ -84,7 +85,7 @@ _BATCH = 500
 
 
 def credit_prices(inbound_paise: int, outbound_paise: int) -> dict:
-    """India, international and message prices, in paise, for the billing page."""
+    """India call and message prices, in paise, for the billing page."""
     return price_card(
         inbound_paise=inbound_paise,
         outbound_paise=outbound_paise,
@@ -237,7 +238,6 @@ _USAGE_LINES = (
     ("browser", "Browser, or your own Exotel number", "minute"),
     ("inbound", "Someone calls your number", "minute"),
     ("outbound", "You call an Indian mobile", "minute"),
-    ("international", "Calls outside India", "minute"),
     ("whatsapp", "WhatsApp", "message"),
     ("sms", "SMS", "message"),
     ("email", "Email", "message"),
@@ -527,20 +527,6 @@ async def ensure_call_balance(db: AsyncSession, tenant_id: uuid.UUID) -> None:
 # ---- invoice --------------------------------------------------------------------------------
 
 
-def _paypal_collected(topup: WalletTopup) -> str:
-    """The dollars PayPal collected, beside an invoice whose tax lines stay in rupees."""
-    cents = getattr(topup, "charged_cents", None)
-    if topup.provider != "paypal" or not cents:
-        return ""
-    dollars = f"${cents // 100}.{cents % 100:02d}"
-    rate = getattr(topup, "fx_inr_per_usd", None)
-    rate_note = f" at ₹{rate} = $1" if rate else ""
-    return (
-        f"<p class=muted>PayPal collected {dollars}{rate_note}. "
-        "The amounts in this invoice are Indian rupees.</p>"
-    )
-
-
 def invoice_html(topup: WalletTopup, seller: dict) -> str:
     e = html.escape
 
@@ -564,6 +550,5 @@ h1{{font-size:20px;margin:0 0 4px}}table{{width:100%;border-collapse:collapse;ma
 <table><tr><th>Description</th><th class=r>Amount</th></tr>
 <tr><td>Prepaid wallet credit (AI calling and messaging)</td><td class=r>{money(topup.amount_paise)}</td></tr>{rows}
 <tr class=tot><td>Total paid</td><td class=r>{money(topup.total_paise)}</td></tr></table>
-{_paypal_collected(topup)}
 <p class=muted>Payment {e(topup.provider_payment_id or '')}. Wallet credit is used for answered call minutes and messages and does not expire.</p>
 </body></html>"""

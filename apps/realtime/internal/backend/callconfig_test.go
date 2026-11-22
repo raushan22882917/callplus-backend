@@ -9,14 +9,14 @@ import (
 // must read as "use Sarvam".
 func TestCallConfigCarriesSpeechProviders(t *testing.T) {
 	var c CallConfig
-	body := `{"sarvam_api_key":"s","language":"fr","voice":"v1","stt_provider":"deepgram","stt_api_key":"dg","stt_language":"fr","tts_provider":"elevenlabs","tts_api_key":"xi","tts_model":"eleven_flash_v2_5"}`
+	body := `{"sarvam_api_key":"s","language":"hi-IN","voice":"svc-1","stt_provider":"deepgram","stt_api_key":"dg","stt_language":"hi-IN","tts_provider":"sarvam","tts_api_key":"own"}`
 	if err := json.Unmarshal([]byte(body), &c); err != nil {
 		t.Fatal(err)
 	}
-	if c.STTProvider != "deepgram" || c.STTAPIKey != "dg" || c.STTLanguage != "fr" {
+	if c.STTProvider != "deepgram" || c.STTAPIKey != "dg" || c.STTLanguage != "hi-IN" {
 		t.Errorf("stt not decoded: %+v", c)
 	}
-	if c.TTSProvider != "elevenlabs" || c.TTSAPIKey != "xi" || c.TTSModel != "eleven_flash_v2_5" || c.Voice != "v1" {
+	if c.TTSProvider != "sarvam" || c.TTSAPIKey != "own" || c.Voice != "svc-1" {
 		t.Errorf("tts not decoded: %+v", c)
 	}
 

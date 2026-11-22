@@ -7,7 +7,7 @@ Audit of this repo against the "Convoro-style" feature list. Nothing has been bu
 - **Backend:** Python 3.12, FastAPI, async SQLAlchemy, Alembic (single head), Postgres with pgvector extension available but unused, Redis, Celery workers. Tests: pytest against real Postgres/Redis.
 - **Frontend:** Next.js 16 (app router), Tailwind 4, TanStack Query, Vitest. Separate folder, not a git repo.
 - **Tenancy:** `tenant_id` on every table, Postgres row-level security keyed on `app.tenant_id`, `require_permission(...)` on routes, audit log, per-tenant roles.
-- **Voice/AI:** Twilio telephony, Sarvam (STT, TTS, chat model) as the **only** model provider. Web chat widget, WhatsApp, SMS, email-to-conversation already exist.
+- **Voice/AI:** Exotel telephony, Sarvam (STT, TTS, chat model) as the **only** model provider. Web chat widget, WhatsApp, SMS, email-to-conversation already exist.
 - **Deploy:** Railway (api, worker, realtime, frontend), migrations run on API start.
 
 ## Gap table

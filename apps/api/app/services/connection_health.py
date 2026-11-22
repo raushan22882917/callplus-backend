@@ -1,6 +1,6 @@
 """Is each connection real? Asks the provider, instead of trusting that details were once saved.
 
-A saved key can be revoked, a Twilio account suspended, a WhatsApp token expired. This checks every connection a
+A saved key can be revoked, an Exotel account suspended, a WhatsApp token expired. This checks every connection a
 workspace has with a cheap live call and reports one of three states:
 
 * working: the provider accepted the credentials just now.
@@ -14,7 +14,6 @@ affects the others.
 """
 
 import asyncio
-import json
 import logging
 import time
 import uuid
@@ -23,17 +22,14 @@ from datetime import UTC, datetime
 from typing import Any
 
 import httpx
-from app.core.config import get_settings
-from app.integrations import email_providers
+from app.core.crypto import decrypt_secret
+from app.integrations import email_providers, speech_providers
 from app.integrations import llm as llm_client
 from app.integrations import sarvam as sarvam_client
-from app.integrations import speech_providers
 from app.integrations.credentials import _connected_integration, get_email_sender
 from app.integrations.oauth.errors import OAuthError
 from app.integrations.oauth.tokens import get_valid_access_token, list_connections
-from app.integrations.twilio_client import TwilioCredentials, check_account
 from app.integrations.whatsapp import _graph_url
-from app.core.crypto import decrypt_secret
 from app.services import exotel as exotel_service
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -74,16 +70,6 @@ async def _guard(probe: Probe) -> tuple[str, str]:
 
 
 # ---- the checks -----------------------------------------------------------------------------------------
-
-
-def _twilio(sid: str, token: str) -> Probe:
-    async def probe() -> tuple[str, str]:
-        ok, message = await asyncio.to_thread(check_account, TwilioCredentials(account_sid=sid, auth_token=token))
-        if ok:
-            return WORKING, message
-        return classify(message)
-
-    return probe
 
 
 def _key_probe(check: Callable[[str], Awaitable[None]], key: str, errors: tuple[type[Exception], ...]) -> Probe:
@@ -200,10 +186,6 @@ async def _jobs(db: AsyncSession, tenant_id: uuid.UUID) -> tuple[dict[str, Probe
     probes: dict[str, Probe] = {}
     known: dict[str, tuple[str, str]] = {}
 
-    twilio = await _connected_integration(db, tenant_id, "twilio")
-    if twilio is not None:
-        probes["twilio"] = _twilio(twilio[0].config.get("account_sid", ""), twilio[1])
-
     sender = await get_email_sender(db, tenant_id)
     if sender is not None:
         probes["email_sender"] = _email_sender(sender)
@@ -215,7 +197,6 @@ async def _jobs(db: AsyncSession, tenant_id: uuid.UUID) -> tuple[dict[str, Probe
     for provider, check, errors in (
         ("sarvam", sarvam_client.check_api_key, (sarvam_client.SarvamAPIError,)),
         ("deepgram", speech_providers.check_deepgram_key, (speech_providers.SpeechProviderError,)),
-        ("elevenlabs", speech_providers.check_elevenlabs_key, (speech_providers.SpeechProviderError,)),
     ):
         own = await _connected_integration(db, tenant_id, provider)
         if own is not None:

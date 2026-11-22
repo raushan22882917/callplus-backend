@@ -1,6 +1,9 @@
-"""Contact-center telephony upgrades: IVR/auto-attendant, queues, ring groups,
-forwarding, DND registry, per-campaign dialer settings + outcomes, SIP trunks
-and number routing. Every table is tenant-scoped."""
+"""Contact-center telephony: DND registry and per-campaign dialer settings +
+outcomes. Every table is tenant-scoped.
+
+The IVR menu, queue, ring group, forwarding, SIP trunk, number routing and
+parked-call tables belong to features that were removed. They stay so no data
+is dropped; nothing reads or writes them any more."""
 
 import uuid
 from datetime import datetime
@@ -57,7 +60,7 @@ class CallQueue(Base, UUIDPrimaryKeyMixin, TenantScopedMixin, TimestampMixin):
         Text, default="Please hold, your call is important to us.", nullable=False
     )
     hold_music_url: Mapped[str | None] = mapped_column(String(512))
-    # E.164 numbers rung (via Twilio REST) to dequeue callers.
+    # E.164 numbers rung to dequeue callers (legacy, unused).
     members: Mapped[list] = mapped_column(JSONB, default=list, nullable=False)
 
     __table_args__ = (UniqueConstraint("tenant_id", "name", name="uq_queue_tenant_name"),)
@@ -187,6 +190,8 @@ class CampaignOutcome(Base, UUIDPrimaryKeyMixin, TenantScopedMixin):
 
 
 class SipTrunk(Base, UUIDPrimaryKeyMixin, TenantScopedMixin, TimestampMixin):
+    """Legacy: SIP trunks were removed. The table and its column names are kept as they are."""
+
     __tablename__ = "sip_trunks"
 
     label: Mapped[str] = mapped_column(String(120), nullable=False)

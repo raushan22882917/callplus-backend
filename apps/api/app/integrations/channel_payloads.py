@@ -1,13 +1,10 @@
-"""Pure parsers/validators for inbound channel payloads (email providers and
-Twilio voicemail TwiML). No I/O, so they are unit tested directly
-(tests/test_channels.py)."""
+"""Pure parsers/validators for inbound channel payloads (email providers). No
+I/O, so they are unit tested directly (tests/test_channels.py)."""
 
 import re
 from dataclasses import dataclass, field
 from email import message_from_string
 from email.utils import parseaddr
-
-from twilio.twiml.voice_response import VoiceResponse
 
 # ---------------------------------------------------------------- email
 
@@ -113,25 +110,3 @@ def chunk_text(text: str, limit: int) -> list[str]:
     if text:
         chunks.append(text)
     return chunks
-
-
-# ---------------------------------------------------------------- voicemail
-
-
-def build_voicemail_twiml(
-    *, greeting: str, recording_callback_url: str, transcribe_callback_url: str
-) -> str:
-    response = VoiceResponse()
-    response.say(greeting)
-    response.record(
-        max_length=120,
-        play_beep=True,
-        transcribe=True,
-        transcribe_callback=transcribe_callback_url,
-        recording_status_callback=recording_callback_url,
-        recording_status_callback_method="POST",
-        recording_status_callback_event="completed",
-    )
-    response.say("We did not receive a message. Goodbye.")
-    response.hangup()
-    return str(response)

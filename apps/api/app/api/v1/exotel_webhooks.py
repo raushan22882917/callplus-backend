@@ -1,8 +1,8 @@
 """Exotel's status callback for outbound calls we placed through it (app/services/exotel.py).
 
-Like the Twilio status webhook, it only finalizes calls that never reached the realtime gateway
-(no answer, busy, failed); a call that connected is ended by the gateway's /end. Exotel does not
-sign callbacks, so the URL carries a token issued for that one call.
+It only finalizes calls that never reached the realtime gateway (no answer, busy, failed); a call
+that connected is ended by the gateway's /end. An unanswered inbound call is kept as a missed
+call. Exotel does not sign callbacks, so the URL carries a token issued for that one call.
 """
 
 import json
@@ -11,11 +11,12 @@ import uuid
 from app.core.deps import get_db
 from app.services import exotel
 from app.services.call_finalize import TERMINAL_CALL_STATUSES, finalize_call
+from app.services.channels_voice import record_missed_call
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.responses import PlainTextResponse
 
-from packages.database.models import Call, CallStatus
+from packages.database.models import Call, CallStatus, Tenant
 
 router = APIRouter(prefix="/webhooks/telephony/exotel", tags=["telephony-webhooks"])
 
@@ -53,14 +54,23 @@ async def status_callback(
     if call is None:
         return PlainTextResponse("")
     data = await _payload(request)
-    new_status = _EXOTEL_STATUS_MAP.get(str(data.get("Status") or data.get("CallStatus") or ""))
+    reported = str(data.get("Status") or data.get("CallStatus") or "")
+    recording = str(data.get("RecordingUrl") or "")
+    if recording and not call.recording_url and exotel.is_recording_url(recording):
+        tenant = await db.get(Tenant, call.tenant_id)
+        if tenant is not None and tenant.call_recording_enabled:
+            call.recording_url = recording[:512]
+            await db.commit()
+    new_status = _EXOTEL_STATUS_MAP.get(reported)
     if new_status is not None and call.status not in TERMINAL_CALL_STATUSES:
         duration = str(data.get("ConversationDuration") or data.get("Duration") or "")
-        await finalize_call(
+        finalized = await finalize_call(
             db,
             call,
             status=new_status,
-            reason=f"exotel_reported_{data.get('Status') or data.get('CallStatus')}",
+            reason=f"exotel_reported_{reported}",
             duration_seconds=int(duration) if duration.isdigit() else None,
         )
+        if finalized:
+            await record_missed_call(db, call, reported)
     return PlainTextResponse("")

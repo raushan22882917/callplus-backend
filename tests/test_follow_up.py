@@ -24,7 +24,7 @@ from tests.test_whatsapp_pipeline import _auth, _signup
 
 @pytest.fixture
 def sent(monkeypatch):
-    """Records what would have gone out, instead of calling Meta, Twilio or an SMTP server."""
+    """Records what would have gone out, instead of calling Meta or an SMTP server."""
     log: list[tuple] = []
 
     async def wa(account, *, to, body, metered=True):
@@ -112,7 +112,7 @@ async def test_options_say_plainly_what_is_missing(client: AsyncClient, sent):
     assert (
         opts["whatsapp"]["available"] is False and "Connect WhatsApp" in opts["whatsapp"]["reason"]
     )
-    assert opts["sms"]["available"] is False and "Turn on SMS" in opts["sms"]["reason"]
+    assert opts["sms"]["available"] is False and "SMS is not available" in opts["sms"]["reason"]
     assert opts["email"]["available"] is False and "No email address" in opts["email"]["reason"]
 
 
@@ -123,16 +123,15 @@ async def test_options_light_up_as_things_are_connected(client: AsyncClient, sen
     opts = (
         await client.get(f"/api/v1/channels/conversations/{call}/follow-up", headers=_auth(tokens))
     ).json()
-    assert opts["whatsapp"]["available"] and opts["sms"]["available"] and opts["email"]["available"]
+    assert opts["whatsapp"]["available"] and opts["email"]["available"]
+    assert opts["sms"]["available"] is False  # SMS sending was removed, whatever the channel setting says
     assert opts["whatsapp"]["window_open"] is False  # they only called; no WhatsApp message yet
 
 
 # ---- sending ----------------------------------------------------------------------------------
 
 
-async def test_sms_after_a_call_goes_to_the_customers_number_and_is_kept_in_an_sms_thread(
-    client: AsyncClient, sent
-):
+async def test_sms_after_a_call_is_refused_in_plain_words(client: AsyncClient, sent):
     tokens, tenant_id, call, _ = await _after_a_call(client, "acme")
     await _enable_sms(client, tokens, tenant_id)
     resp = await client.post(
@@ -140,15 +139,9 @@ async def test_sms_after_a_call_goes_to_the_customers_number_and_is_kept_in_an_s
         headers=_auth(tokens),
         json={"via": "sms", "text": "Thanks for calling Apna Salon!"},
     )
-    assert resp.status_code == 201, resp.text
-    assert sent == [("sms", "+919800000001", "+918000000009", "Thanks for calling Apna Salon!")]
-    body = resp.json()
-    assert body["channel"] == "sms" and body["conversation_id"] != str(call)
-    saved = await _messages(uuid.UUID(body["conversation_id"]))
-    assert [(m.direction, m.sender, m.text) for m in saved] == [
-        (MessageDirection.OUTBOUND, MessageSender.HUMAN_AGENT, "Thanks for calling Apna Salon!")
-    ]
-    assert await _messages(call) == []  # the call thread itself is untouched
+    assert resp.status_code == 422 and "SMS is not available" in resp.json()["detail"]
+    assert sent == []
+    assert await _messages(call) == []
 
 
 async def test_email_after_a_call_uses_a_default_subject_and_keeps_the_message_id_for_replies(
@@ -300,7 +293,7 @@ async def test_each_missing_piece_is_refused_in_plain_words(client: AsyncClient,
     empty = await post(via="sms", text="   ")
     bad = await post(via="fax", text="hi")
     assert "No email address" in no_mail.json()["detail"]
-    assert "Turn on SMS" in no_sms.json()["detail"]
+    assert "SMS is not available" in no_sms.json()["detail"]
     assert "Connect WhatsApp" in no_wa.json()["detail"]
     assert "Write a message" in empty.json()["detail"]
     assert bad.status_code == 422

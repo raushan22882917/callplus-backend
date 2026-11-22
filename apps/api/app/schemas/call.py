@@ -8,11 +8,11 @@ from packages.database.models import CallDirection, CallStatus
 
 class CallCreate(BaseModel):
     """Creates a call record. For `direction: outbound`, this actually places
-    the call via Twilio (to_number, from_number, and an ai_agent_id — the
-    agent that should handle it — are all required) and connects it to the
-    realtime gateway, same as an inbound call. For `direction: inbound`, this
-    just logs a call that happened outside the system — real inbound calls
-    arrive through the Twilio webhook (app/api/v1/telephony.py), not here.
+    the call through the workspace's Exotel account (to_number, from_number —
+    one of its ExoPhones — and an ai_agent_id are all required) and connects it
+    to the realtime gateway, same as an inbound call. For `direction: inbound`,
+    this just logs a call that happened outside the system — real inbound calls
+    arrive through Exotel's stream (app/api/v1/internal_exotel.py), not here.
     """
 
     customer_id: uuid.UUID | None = None

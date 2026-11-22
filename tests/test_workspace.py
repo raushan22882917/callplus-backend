@@ -3,8 +3,6 @@ from datetime import UTC, date, datetime
 
 import pytest
 from app.api.v1 import workspace as workspace_api
-from app.integrations import twilio_workspace as tw
-from app.integrations.credentials import TwilioCredentials
 from app.main import app
 from app.services.routing import is_open, pick_targets, rank_agents, score_agent
 from httpx import AsyncClient
@@ -173,7 +171,6 @@ async def test_pick_targets_legacy_ring_fallback_and_hours(
 async def test_finalize_transfer_uses_routing_when_profiles_exist(
     client: AsyncClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from app.api.v1 import internal as internal_module
 
     tokens = await _signup(client, slug="route-xfer", email="owner@routexfer.com")
     tenant_id = await _tenant_id(db_session, "route-xfer")
@@ -184,30 +181,20 @@ async def test_finalize_transfer_uses_routing_when_profiles_exist(
     call = await _make_in_progress_call(
         db_session, tenant_slug="route-xfer", agent_id=agent.json()["id"], started_seconds_ago=5
     )
-    call.provider_call_sid = "CA999"
+    call.provider_call_sid = "ex-999"
     call.summary = "already summarised"
     await db_session.commit()
 
-    sent: dict = {}
-
-    async def fake_credentials(db, tenant_id):
-        return None
-
-    monkeypatch.setattr(internal_module, "get_twilio_credentials", fake_credentials)
-    monkeypatch.setattr(
-        internal_module, "redirect_call", lambda *, call_sid, twiml, credentials: sent.update(t=twiml)
-    )
     resp = await client.post(
         f"/api/v1/internal/calls/{call.id}/finalize",
         headers=_internal_headers(),
         json={"action": "transfer", "reason": "wants a human"},
     )
     assert resp.status_code == 200, resp.text
-    assert "+919000000042" in sent["t"]
     event = (
         await db_session.execute(select(CallEvent).where(CallEvent.type == "TRANSFER_REQUESTED"))
     ).scalar_one()
-    assert event.payload["routing"] == "ring"
+    assert event.payload["routing"] == "ring" and event.payload["targets"] == 1
 
 
 async def test_handoff_package_contents(client: AsyncClient, db_session: AsyncSession) -> None:
@@ -301,104 +288,6 @@ async def test_takeover_gate_silences_ai_and_keeps_transcript(
     assert resp.json()["reply_text"] == "" and resp.json()["action"] == "none"
     messages = (await db_session.execute(select(Message.text))).scalars().all()
     assert messages == ["hello are you there"]
-
-    # Gateway end-signal must not finalize a human-held call.
-    end = await client.post(
-        f"/api/v1/internal/calls/{call.id}/end",
-        headers=_internal_headers(),
-        json={"status": "completed", "duration_seconds": 10},
-    )
-    assert end.status_code == 200 and end.json()["status"] == "in_progress"
-
-
-async def test_control_endpoints_error_without_twilio_and_work_with_it(
-    client: AsyncClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    tokens = await _signup(client, slug="ctl-co", email="owner@ctlco.com")
-    headers = _auth(tokens)
-    agent = await client.post("/api/v1/ai-agents", headers=headers, json={"name": "Bot"})
-    call = await _make_in_progress_call(
-        db_session, tenant_slug="ctl-co", agent_id=agent.json()["id"], started_seconds_ago=5
-    )
-    call.provider_call_sid = "CAcustomer"
-    call.to_number = "+18005550100"
-    await db_session.commit()
-    base = f"/api/v1/workspace/calls/{call.id}"
-
-    # Controls on an AI-handled call need a takeover first.
-    assert (await client.post(f"{base}/hold", headers=headers)).status_code == 409
-    # Supervisor actions need a human-handled call.
-    assert (await client.post(f"{base}/supervisor/listen", headers=headers, json={})).status_code == 409
-
-    # No Twilio credentials -> clear 400, and the call stays with the AI.
-    missing = await client.post(f"{base}/takeover", headers=headers)
-    assert missing.status_code == 400 and "Twilio" in missing.json()["detail"]
-    assert (await client.get(f"{base}/handoff", headers=headers)).json()["handler"] == "ai"
-
-    # Agents must set a phone number first.
-    async def fake_creds(db, tenant_id):
-        return TwilioCredentials(account_sid="ACtest", auth_token="token")
-
-    monkeypatch.setattr(workspace_api, "get_twilio_credentials", fake_creds)
-    no_phone = await client.post(f"{base}/takeover", headers=headers)
-    assert no_phone.status_code == 400 and "phone" in no_phone.json()["detail"]
-    status_resp = await client.put(
-        "/api/v1/workspace/me/status",
-        headers=headers,
-        json={"status": "available", "phone_number": "+919000000007"},
-    )
-    assert status_resp.status_code == 200 and status_resp.json()["status"] == "available"
-
-    calls: list[tuple[str, dict]] = []
-
-    def record(name, result=None):
-        def fn(**kw):
-            calls.append((name, kw))
-            return result
-
-        return fn
-
-    monkeypatch.setattr(tw, "dial_leg", record("dial", "CAagent"))
-    monkeypatch.setattr(tw, "redirect_to_twiml", record("redirect"))
-    monkeypatch.setattr(tw, "update_participant", record("participant"))
-    monkeypatch.setattr(tw, "hangup_leg", record("hangup"))
-
-    took = await client.post(f"{base}/takeover", headers=headers)
-    assert took.status_code == 200, took.text
-    assert took.json()["state"] == "human"
-    dial = dict(calls)["dial"]
-    assert dial["to"] == "+919000000007" and dial["from_"] == "+18005550100"
-    assert "<Conference" in dict(calls)["redirect"]["twiml"]
-
-    assert (await client.post(f"{base}/hold", headers=headers)).json()["on_hold"] is True
-    assert dict(calls)["participant"]["call_sid"] == "CAcustomer"
-    muted = await client.post(f"{base}/mute", headers=headers)
-    assert muted.json()["muted"] is True
-
-    warm = await client.post(
-        f"{base}/transfer", headers=headers, json={"mode": "warm", "phone_number": "+919000000009"}
-    )
-    assert warm.status_code == 200, warm.text
-    bad = await client.post(f"{base}/transfer", headers=headers, json={"mode": "cold"})
-    assert bad.status_code == 422
-
-    sup = await client.post(f"{base}/supervisor/whisper", headers=headers, json={})
-    assert sup.status_code == 200, sup.text
-    whisper = [kw for name, kw in calls if name == "dial"][-1]
-    assert 'coach="CAagent"' in whisper["twiml"]
-
-    live = (await client.get("/api/v1/workspace/live", headers=headers)).json()
-    assert live["human_count"] == 1 and live["ai_count"] == 0
-    assert live["calls"][0]["handler"] == "human"
-
-    back = await client.post(f"{base}/return-to-ai", headers=headers)
-    assert back.status_code == 200 and back.json()["state"] == "ai"
-    handoff = (await client.get(f"{base}/handoff", headers=headers)).json()
-    assert handoff["handler"] == "ai"
-
-    callback = await client.post(f"{base}/callback", headers=headers, json={"note": "after 5pm"})
-    assert callback.status_code == 200 and "ticket created" in callback.json()["detail"]
-    assert (await db_session.execute(select(Ticket))).scalars().first().subject.startswith("Callback")
 
 
 async def test_routing_config_endpoints(client: AsyncClient) -> None:

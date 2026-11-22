@@ -29,7 +29,15 @@ async def _signup(client: AsyncClient, *, slug: str) -> dict:
         },
     )
     assert resp.status_code == 201, resp.text
-    return {"Authorization": f"Bearer {resp.json()['access_token']}"}
+    headers = {"Authorization": f"Bearer {resp.json()['access_token']}"}
+    # Numbers are ExoPhones: registering one needs the workspace's Exotel account connected.
+    exotel = await client.post(
+        "/api/v1/integrations/exotel",
+        headers=headers,
+        json={"account_sid": "acme1", "api_key": "k", "api_token": "t", "subdomain": "api.exotel.com"},
+    )
+    assert exotel.status_code == 201, exotel.text
+    return headers
 
 
 async def _make_key(client: AsyncClient, owner: dict, *, mode: str, scopes: list[str]) -> dict:
@@ -166,7 +174,7 @@ async def test_test_mode_key_never_dials(client: AsyncClient, db_session: AsyncS
     owner = await _signup(client, slug="testmode-co")
     key = await _make_key(client, owner, mode="test", scopes=["calls:write", "calls:read"])
     agent = await _agent_id(client, owner)
-    # Twilio is unconfigured in tests, so a live dial would 424; test mode must not try.
+    # Exotel is not connected in tests, so a live dial would 424; test mode must not try.
     resp = await client.post(
         "/api/v1/calls",
         headers=_bearer(key),

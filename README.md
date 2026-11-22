@@ -8,12 +8,12 @@ yet" for what's deliberately out of scope.
 ## Stack
 
 - **API**: FastAPI (async), SQLAlchemy 2.0 (async, asyncpg), Pydantic v2
-- **Realtime gateway**: Go — Twilio Media Streams in, Sarvam STT/TTS out
+- **Realtime gateway**: Go — carrier media streams in (Twilio-style protocol, Exotel bridge, browser calls), Sarvam STT/TTS out
 - **Background jobs**: Celery (Redis broker) — workflow execution, campaigns
 - **DB**: PostgreSQL (`pgvector/pgvector:pg16` image — ready for embeddings later)
 - **Migrations**: Alembic
 - **Auth**: JWT access/refresh tokens (PyJWT), bcrypt password hashing
-- **Voice**: Twilio (call carrier) + Sarvam (STT, TTS, and the agent's LLM)
+- **Voice**: Exotel (each workspace's own carrier account) + Sarvam (STT, TTS, and the agent's LLM). Twilio and ElevenLabs were removed; Sarvam is the only voice, in Indian languages.
 - **Messaging**: Meta WhatsApp Cloud API (Tech Provider model)
 - **Payments**: Razorpay Payment Links
 - **Package managers**: [uv](https://docs.astral.sh/uv/) (Python), Go modules
@@ -23,12 +23,12 @@ yet" for what's deliberately out of scope.
 ```
                     PHONE CALL                              WHATSAPP MESSAGE
                         │                                          │
-                    Twilio (carrier)                        Meta Cloud API
+                    Exotel (carrier)                        Meta Cloud API
                         │                                          │
                         ▼                                          │
               Go realtime gateway                                  │
               (apps/realtime)                                      │
-              Twilio Media Streams  ◄──────┐                       │
+              /ws/exotel → media stream ◄──┐                       │
               Sarvam STT/TTS               │ audio in/out           │
                         │                  │                       │
                         │ transcript       └───────────────────────┤
@@ -63,16 +63,17 @@ apps/api/app/
   core/            config, security (JWT/bcrypt), deps (auth/tenant/RBAC),
                    permissions, crypto (Fernet), internal_auth, repository
   api/v1/          route modules — auth, users, tenants, customers, tickets,
-                   calls, agents, telephony (Twilio webhooks), whatsapp,
+                   calls, agents, exotel_webhooks, internal_exotel, whatsapp,
                    payments, workflows, campaigns, internal (gateway-only)
   schemas/         Pydantic request/response models
   tools/           the tool registry AI agents (and workflows) call
   services/        agent_engine.py — the LLM tool-calling turn loop
   workflows/       engine.py (interpreter) + dispatch.py (trigger lookup)
-  integrations/    Twilio, Sarvam, WhatsApp, Razorpay clients
+  integrations/    Sarvam, WhatsApp, Razorpay clients (Exotel lives in services/exotel.py)
   worker/          Celery app + tasks (workflow triggers, campaigns)
 apps/realtime/     Go realtime gateway (separate module, separate deploy)
-  internal/twilio/    Media Streams message types
+  internal/twilio/    media-stream message types (the Twilio-style protocol every carrier stream uses)
+  internal/exotel/    bridges Exotel's stream onto that protocol
   internal/sarvam/    STT (streaming WS) + TTS (REST) clients
   internal/backend/   HTTP client for FastAPI's internal/* endpoints
   internal/session/   per-call turn orchestration
@@ -104,9 +105,11 @@ checked against the role loaded in step 2, not against anything client-supplied.
 
 **Two other trust boundaries exist, both narrower and both documented at the
 code they guard:**
-- **Inbound Twilio webhooks** ([app/api/v1/telephony.py](apps/api/app/api/v1/telephony.py)):
-  tenant_id comes from a `phone_numbers` lookup on Twilio's "To" number, and
-  the request itself is verified via Twilio's request-signature scheme.
+- **Inbound Exotel streams** ([app/api/v1/internal_exotel.py](apps/api/app/api/v1/internal_exotel.py)):
+  tenant_id comes from the workspace's private stream address (stored only as a
+  hash), and the dialed number must be one of that workspace's ExoPhones. Exotel's
+  status callback ([app/api/v1/exotel_webhooks.py](apps/api/app/api/v1/exotel_webhooks.py))
+  carries a per-call token, since Exotel does not sign callbacks.
 - **The Go gateway's internal/* calls** ([app/core/internal_auth.py](apps/api/app/core/internal_auth.py)):
   a shared service token proves "this is our own realtime plane", but
   tenant_id still only ever comes from the `Call` row looked up by `call_id`
@@ -119,29 +122,29 @@ role that is not a superuser, or Postgres ignores the policies. See
 
 ## Realtime voice — how a call actually flows
 
-1. Twilio hits `POST /api/v1/webhooks/telephony/twilio/voice`. FastAPI looks
-   up the tenant/agent by the dialed number (`phone_numbers`), creates a
-   `Call` row, and returns TwiML connecting the call to the Go gateway's
-   WebSocket (`<Connect><Stream>`, passing `callId`/`tenantId` as custom parameters).
-2. Twilio streams raw audio (mulaw/8kHz) to the Go gateway over that
-   WebSocket. The gateway forwards it live to Sarvam's streaming STT.
+1. Exotel answers the call and its flow's Voicebot step opens the workspace's
+   private stream address on the Go gateway (`/ws/exotel?k=...`). The gateway
+   asks `POST /internal/exotel/start` who owns it; FastAPI checks the number,
+   blocklist, spam protection and plan, creates the `Call` row and answers
+   with the call id. Outbound calls are placed with Exotel's Calls/connect API
+   and stream back the same way.
+2. The gateway bridges Exotel's audio onto its Twilio-style media-stream
+   protocol and forwards it live to Sarvam's streaming STT.
 3. On a final transcript, the gateway calls FastAPI's
    `POST /internal/calls/{id}/turn` with the text. FastAPI (the "AI Engine")
    loads the agent's config + conversation history, runs Sarvam's chat
    completion with the agent's enabled tools, executes any tool calls
    (tenant-scoped, against the tool registry — never raw SQL/HTTP from the
    model), and returns the reply text.
-4. The gateway sends that text to Sarvam's TTS (mulaw/8kHz out, so no
-   transcoding either direction) and plays it back to the caller. A partial
-   transcript arriving while the agent is mid-reply triggers a Twilio
-   `clear` message — barge-in.
+4. The gateway sends that text to Sarvam's TTS and plays it back to the
+   caller. A partial transcript arriving while the agent is mid-reply clears
+   the queued audio — barge-in.
 5. On hangup, the gateway calls `POST /internal/calls/{id}/end`, which
    finalizes the `Call` row and enqueues any `CALL_ENDED` workflows via Celery.
 
-A `transfer_call` tool invocation doesn't get handled by the Go gateway at
-all: FastAPI (which holds the Twilio credentials and the call's
-`provider_call_sid`) redirects the live call itself right after the turn
-that requested it.
+A `transfer_call` tool invocation records the handoff (`TRANSFER_REQUESTED`)
+once the handoff message has played; the gateway then closes the Exotel
+stream and the workspace's Exotel flow decides where the caller goes next.
 
 **Verified against a live Sarvam API key** (2026-09-18): mulaw/8kHz is
 genuinely accepted by realtime STT (`session.begin` echoes it back), a full
@@ -156,7 +159,7 @@ real bugs turned up and were fixed:
   before querying, since `customers.phone` is always stored with it.
 
 **Still unverified**: this was tested with synthetic audio (Sarvam's own TTS
-output fed back into its STT), not a real phone call through Twilio, and the
+output fed back into its STT), not a real phone call, and the
 chat model is a reasoning model — it emits a variable amount of internal
 `reasoning_content` before answering (measured 1.3s and 233–873 tokens for
 the same trivial prompt across two calls). That's a real latency variance to
@@ -166,44 +169,31 @@ consistent turn-taking latency.
 ## Multi-tenant setup — how *other* tenants get a number and credentials
 
 This is a platform meant for many tenants, so nothing above should require
-you (the platform operator) to hand-hold every new signup through the
-Twilio console. Two independent things a tenant needs, both self-service:
+you (the platform operator) to hand-hold every new signup. Two independent
+things a tenant needs, both self-service:
 
-**Getting a phone number** — the workspace connects its own account first.
-`GET /api/v1/integrations/setup` says what is still missing. An Indian number
-is an ExoPhone bought in that workspace's own Exotel account, then connected
-with `POST /api/v1/integrations/exotel` and added under Phone numbers. A
-Twilio number is bought only after `POST /api/v1/integrations/twilio`:
+**Getting a phone number** — `GET /api/v1/integrations/setup` says what is
+still missing. A number is an ExoPhone bought in that workspace's own Exotel
+account (after Exotel's KYC), then connected with
+`POST /api/v1/integrations/exotel` and registered with `POST /api/v1/phone-numbers`
+(`provider` is always `exotel`). Numbers are never bought through CallPlus.
+The voice assistant uses the Sarvam key that workspace saved with
+`POST /api/v1/integrations/sarvam`, checked with Sarvam before it is stored.
+WhatsApp uses the number that workspace connected.
 
+**Connecting their own accounts**:
 ```
-GET  /api/v1/phone-numbers/available?country=US&area_code=415
-POST /api/v1/phone-numbers/provision  {"phone_number": "+1415...", "ai_agent_id": "..."}
-```
-
-The search and the purchase use that workspace's Twilio account. They are
-refused while no account is connected, so a client is never billed to a
-shared Twilio account. The voice assistant uses the Sarvam key that workspace
-saved with `POST /api/v1/integrations/sarvam`, checked with Sarvam before it
-is stored. WhatsApp uses the number that workspace connected.
-
-**Bringing their own Twilio account or Sarvam key** (optional, e.g. an
-enterprise tenant that wants its own Twilio billing/data-residency):
-```
-POST   /api/v1/integrations/twilio  {"account_sid": "AC...", "auth_token": "..."}
+POST   /api/v1/integrations/exotel  {"subdomain": "...", "account_sid": "...", "api_key": "...", "api_token": "..."}
 POST   /api/v1/integrations/sarvam  {"api_key": "..."}
 GET    /api/v1/integrations
 DELETE /api/v1/integrations/{provider}
 ```
-Once connected, **every** Twilio/Sarvam call made on that tenant's behalf —
-outbound calls, webhook signature validation, live-call transfer redirects,
-phone number search/purchase, and the realtime gateway's own STT/TTS for
-that tenant's calls — automatically resolves to their credentials instead of
-the platform's. This resolution is centralized in
+Speech and model keys resolve in
 [app/integrations/credentials.py](apps/api/app/integrations/credentials.py);
-every Twilio/Sarvam call site in the codebase goes through it rather than
-reading `app.core.config` directly, which is what makes "many tenants"
-actually true structurally rather than by convention. Secrets are encrypted
-at rest the same way as WhatsApp tokens (Fernet, `app/core/crypto.py`).
+every Sarvam call site goes through it rather than reading `app.core.config`
+directly. Calls always use the workspace's own Exotel account
+([app/services/exotel.py](apps/api/app/services/exotel.py)). Secrets are
+encrypted at rest the same way as WhatsApp tokens (Fernet, `app/core/crypto.py`).
 
 For the Go gateway specifically: since it never touches Postgres directly,
 it fetches the resolved Sarvam key (and the agent's language) once per call
@@ -291,9 +281,9 @@ Redis to `6380` (not the standard 5432/6379) to avoid clashing with a
 locally-installed Postgres/Redis. Remap to the standard ports if you don't
 have those running natively.
 
-**Going live with real calls/messages/payments** needs, at minimum: a
-Twilio account (`TWILIO_ACCOUNT_SID`/`TWILIO_AUTH_TOKEN`), a Sarvam API key
-(`SARVAM_API_KEY`), a public HTTPS tunnel to this API for Twilio/Meta
+**Going live with real calls/messages/payments** needs, at minimum: an
+Exotel account per workspace (connected in the app), a Sarvam API key
+(`SARVAM_API_KEY`), a public HTTPS tunnel to this API for Exotel/Meta
 webhooks (`PUBLIC_BASE_URL`) and to the realtime gateway
 (`REALTIME_WS_URL`), and — for WhatsApp/Razorpay specifically — a Meta app
 secret/verify token and Razorpay keys. See `.env.example` for the full list
@@ -328,7 +318,7 @@ every migration in this repo so far has needed that one manual fix.
 ```bash
 cd apps/realtime
 go build ./...   # compile check
-go test ./...    # message-protocol unit tests (no live Twilio/Sarvam needed)
+go test ./...    # message-protocol unit tests (no live carrier/Sarvam needed)
 gofmt -l .        # should print nothing
 ```
 
@@ -344,9 +334,9 @@ httpx — no mocked DB — for everything that doesn't need a live external
 provider. What's covered: tenant isolation and RBAC
 ([tests/test_tenant_isolation.py](tests/test_tenant_isolation.py)), the AI
 agent/tools API and its own tenant isolation
-([tests/test_agents_api.py](tests/test_agents_api.py)), the inbound Twilio
-webhook creating calls and rejecting unknown numbers
-([tests/test_telephony_webhook.py](tests/test_telephony_webhook.py)), the
+([tests/test_agents_api.py](tests/test_agents_api.py)), Exotel connecting,
+accepting streamed calls and placing outbound ones
+([tests/test_exotel.py](tests/test_exotel.py)), the
 workflow engine's condition/action interpreter
 ([tests/test_workflow_engine.py](tests/test_workflow_engine.py)), tool
 handlers' own tenant scoping ([tests/test_tools.py](tests/test_tools.py)),
@@ -354,23 +344,22 @@ and WhatsApp/Razorpay webhook signature verification
 ([tests/test_webhook_signatures.py](tests/test_webhook_signatures.py)).
 
 What's *not* covered by automated tests, because it needs real provider
-credentials: an actual Sarvam STT/TTS/chat round-trip, an actual Twilio
+credentials: an actual Sarvam STT/TTS/chat round-trip, an actual Exotel
 call, an actual WhatsApp message send, an actual Razorpay payment link.
 
 ## Human handoff, recording, roles, RLS
 
 - **Human handoff** — `/api/v1/transfer-targets` holds each tenant's human
-  numbers. When an agent calls `transfer_call`, every active target rings at
-  once (first to answer wins, up to 5, lowest `priority` first); if nobody
-  answers the caller hears an apology and the call ends. With no targets it
-  falls back to `TRANSFER_FALLBACK_NUMBER`. Each handoff is logged as a
-  `TRANSFER_REQUESTED` call event.
+  numbers. When an agent calls `transfer_call`, the handoff is logged as a
+  `TRANSFER_REQUESTED` call event (with the routing decision) and the Exotel
+  flow takes the caller on once the stream closes.
 - **Call recording** — opt-in per tenant (`PATCH /tenants/me`
   `call_recording_enabled`, off by default; the tenant is responsible for
-  any "this call may be recorded" disclosure). Recording starts when the call
-  connects; Twilio's `/webhooks/telephony/twilio/recording` callback stores
-  the URL, and `GET /calls/{id}/recording` streams the audio through the API
-  (Twilio URLs need credentials) and audit-logs every access. Transcripts are
+  any "this call may be recorded" disclosure). Recording is switched on in the
+  Exotel flow; Exotel's status callback reports the recording link, which is
+  kept only when the tenant opted in, and `GET /calls/{id}/recording` streams
+  the audio through the API with the workspace's Exotel key and audit-logs
+  every access. Transcripts are
   at `GET /calls/{id}/transcript`.
 - **Custom roles** — `/api/v1/roles` and `/api/v1/permissions`. System roles
   are read-only and their names reserved; you can only grant permissions you
@@ -384,16 +373,6 @@ call, an actual WhatsApp message send, an actual Razorpay payment link.
   BYPASSRLS roles ignore RLS** (managed Postgres' default `postgres` user is
   a superuser — create a dedicated app role). Run the suite under RLS with
   `TEST_RLS=1 pytest`.
-
-## Answering-machine detection
-
-Per AI agent: set `detect_voicemail: true` (and optionally `voicemail_message`)
-via `POST/PATCH /api/v1/ai-agents`. Outbound calls placed for that agent (REST,
-campaigns, MCP `trigger_call`) use Twilio's asynchronous AMD, so humans hear no
-delay. When Twilio reports a machine (`/webhooks/telephony/twilio/amd`), the call
-is hung up, or, if the greeting has finished and a `voicemail_message` is set, that
-message is spoken (Twilio's default voice) and the call ends. The verdict is stored
-as `calls.answered_by`; machine-answered calls get `outcome = "voicemail"`.
 
 ## CSAT surveys
 
@@ -448,9 +427,8 @@ Every workspace has a plan tier (`tenants.plan_tier`): **Free**, **Starter**, **
 **Scale**, **Enterprise**, or **legacy** (unlimited; what workspaces that predate plans get).
 The free plan is **10 AI call minutes in total** (one-time), at most 5 minutes per call, 50 WhatsApp
 messages, 20 SMS segments, 30 customer emails, 1 agent, 1 phone number, 2 seats, 5 knowledge documents,
-1 API key, no campaigns and no recording. A free workspace cannot buy a number on the platform Twilio
-account, and a number the platform bought is released on delete and after 14 idle days. Calls on that
-number, including a human queue, draw the same minute pool. Limits are enforced where the money is
+1 API key, no campaigns and no recording. Numbers are never bought through CallPlus. Calls on a number
+the platform once bought (older workspaces) draw the same minute pool. Limits are enforced where the money is
 spent: the call-time cap, outbound and inbound admission, record creation, WhatsApp, SMS and email.
 A reached limit is an HTTP 402 with `{detail, code, tier, upgrade_path}`. An unverified owner on a
 non-legacy workspace gets 403 `email_unverified` before any of those spends.
@@ -472,7 +450,7 @@ non-legacy workspace gets 403 `email_unverified` before any of those spends.
   not share.
 - **Collecting an overage invoice automatically.** The invoice is written. Razorpay
   does not charge the card for it yet.
-- **Live provider round-trips** in the automated suite. Twilio, Sarvam,
+- **Live provider round-trips** in the automated suite. Exotel, Sarvam,
   WhatsApp, Razorpay and Meta are mocked. A staging call is still the check
   that a real number, a real voice and a real payment work together.
 - **Kafka, ClickHouse, Temporal** — later-phase scale infrastructure; Celery

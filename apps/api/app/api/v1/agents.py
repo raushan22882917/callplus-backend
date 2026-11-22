@@ -1,24 +1,16 @@
 import uuid
 
-from app.core.config import get_settings
 from app.core.deps import RequestContext, get_db, require_permission
 from app.core.permissions import Permissions
 from app.core.repository import TenantScopedRepository
+from app.integrations import providers
 from app.integrations.credentials import (
-    OWN_ACCOUNT_MESSAGE,
+    DEFAULT_VOICE,
     get_llm_key,
     get_provider_key,
-    get_twilio_credentials,
-    uses_platform_twilio,
+    is_sarvam_voice,
 )
-from app.integrations import providers
-from app.services.voice_clones import clone_for_voice, is_sarvam_clone_id, voice_allowed
 from app.integrations.sarvam import SarvamAPIError, chat_completion
-from app.integrations.twilio_client import (
-    TwilioClientError,
-    purchase_number,
-    search_available_numbers,
-)
 from app.schemas.agent import (
     AgentFlowRead,
     AgentFlowSave,
@@ -27,23 +19,21 @@ from app.schemas.agent import (
     AIAgentToolRead,
     AIAgentToolUpdate,
     AIAgentUpdate,
-    AvailableNumber,
     PhoneNumberCreate,
-    PhoneNumberProvision,
     PhoneNumberRead,
     PhoneNumberUpdate,
     TestChatRequest,
     TestChatResponse,
 )
 from app.services import exotel as exotel_service
-from app.services import number_lifecycle, plans
+from app.services import plans
 from app.services.flow_compiler import compile_flow_to_system_prompt
+from app.services.voice_clones import clone_for_voice, is_sarvam_clone_id
 from app.tools.registry import STAFF_ONLY_TOOLS, TOOL_REGISTRY
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
-from twilio.base.exceptions import TwilioException
 
 from packages.database.models import AIAgent, AIAgentTool, AIAgentVersion, PhoneNumber
 
@@ -85,34 +75,17 @@ async def _save_number(db: AsyncSession, tenant_id: uuid.UUID, **fields) -> Phon
     return number
 
 
-async def _check_speech_choice(
-    db: AsyncSession, tenant_id: uuid.UUID, *, language: str, stt: str, tts: str, voice: str | None
-) -> None:
-    """An agent may use Deepgram or ElevenLabs only after the workspace connected its key, in a language the chosen
-    providers handle, and ElevenLabs needs the ID of the voice to speak with."""
-    if not providers.language_ok(language, stt=stt, tts=tts):
+async def _check_speech_choice(db: AsyncSession, tenant_id: uuid.UUID, *, stt: str, voice: str | None) -> None:
+    """An agent may hear with Deepgram only after the workspace connected its key, and may speak only with a Sarvam
+    cloned voice this workspace owns. The language is checked by the request schema (Indian languages only)."""
+    if stt == providers.DEEPGRAM and not await get_provider_key(db, tenant_id, providers.DEEPGRAM):
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_ENTITY,
-            "This language needs Deepgram to hear and ElevenLabs to speak. Choose them, or pick an Indian language for Sarvam."
-            if language in providers.INTERNATIONAL_LANGUAGES
-            else "That language is not available with the chosen providers.",
+            "Connect your Deepgram account under Integrations before choosing it for an agent.",
         )
-    for provider, label in ((providers.DEEPGRAM, "Deepgram"), (providers.ELEVENLABS, "ElevenLabs")):
-        if provider in (stt, tts) and not await get_provider_key(db, tenant_id, provider):
-            raise HTTPException(
-                status.HTTP_422_UNPROCESSABLE_ENTITY,
-                f"Connect your {label} account under Integrations before choosing it for an agent.",
-            )
-    if tts == providers.SARVAM and is_sarvam_clone_id(voice) and await clone_for_voice(db, tenant_id, providers.SARVAM, voice) is None:
+    if is_sarvam_clone_id(voice) and await clone_for_voice(db, tenant_id, providers.SARVAM, voice) is None:
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_ENTITY, "That cloned voice is not available to this workspace."
-        )
-    if tts == providers.ELEVENLABS and not (voice or "").strip():
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Choose an ElevenLabs voice for this agent.")
-    if tts == providers.ELEVENLABS and not await voice_allowed(db, tenant_id, voice.strip()):
-        raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_ENTITY,
-            "That voice is not available to this workspace. Pick one from the list, or one you cloned.",
         )
 
 
@@ -131,9 +104,7 @@ async def create_agent(
     db: AsyncSession = Depends(get_db),
 ) -> AIAgent:
     await plans.ensure_can_create(db, ctx.tenant_id, "agents")
-    await _check_speech_choice(
-        db, ctx.tenant_id, language=payload.language, stt=payload.stt_provider, tts=payload.tts_provider, voice=payload.voice
-    )
+    await _check_speech_choice(db, ctx.tenant_id, stt=payload.stt_provider, voice=payload.voice)
     agent = await AIAgentRepository(db, ctx.tenant_id).create(**payload.model_dump())
     await db.commit()
     await db.refresh(agent)
@@ -159,15 +130,21 @@ async def update_agent(
     repo = AIAgentRepository(db, ctx.tenant_id)
     agent = await repo.get(agent_id)
     changes = payload.model_dump(exclude_unset=True)
-    if {"language", "stt_provider", "tts_provider", "voice"} & changes.keys():
+    if {"stt_provider", "voice"} & changes.keys():
         await _check_speech_choice(
             db,
             ctx.tenant_id,
-            language=changes.get("language", agent.language),
             stt=changes.get("stt_provider", agent.stt_provider),
-            tts=changes.get("tts_provider", agent.tts_provider),
             voice=changes.get("voice", agent.voice),
         )
+    if (
+        changes.get("tts_provider") == providers.SARVAM
+        and agent.tts_provider != providers.SARVAM
+        and "voice" not in changes
+        and not is_sarvam_voice(agent.voice)
+    ):
+        # Moving an old ElevenLabs agent to Sarvam: its ElevenLabs voice id means nothing to Sarvam.
+        changes["voice"] = DEFAULT_VOICE
     for field, value in changes.items():
         setattr(agent, field, value)
     await db.commit()
@@ -340,16 +317,11 @@ async def assign_phone_number(
     ctx: RequestContext = Depends(require_permission(Permissions.AGENTS_MANAGE)),
     db: AsyncSession = Depends(get_db),
 ) -> PhoneNumber:
-    """Registers a number this tenant already has in Twilio (e.g. bought
-    through their own BYO Twilio account, or ported from elsewhere) without
-    buying a new one. To get a brand-new number instead, use
-    GET /phone-numbers/available + POST /phone-numbers/provision below."""
+    """Registers an ExoPhone this workspace already has on its own Exotel
+    account. Numbers are bought in Exotel (after its KYC), never here."""
     await plans.ensure_can_create(db, ctx.tenant_id, "phone_numbers")
     await _require_own_agent(db, ctx.tenant_id, payload.ai_agent_id)
-    if (
-        payload.provider == "exotel"
-        and await exotel_service.get_credentials(db, ctx.tenant_id) is None
-    ):
+    if await exotel_service.get_credentials(db, ctx.tenant_id) is None:
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_ENTITY,
             "Connect your Exotel account first (Integrations → Exotel).",
@@ -379,71 +351,6 @@ async def unregister_phone_number(
     ctx: RequestContext = Depends(require_permission(Permissions.AGENTS_MANAGE)),
     db: AsyncSession = Depends(get_db),
 ) -> None:
-    """Stops routing the number. A number this platform bought is released at
-    Twilio in the same step, so a deleted free number does not keep billing."""
-    number = await PhoneNumberRepository(db, ctx.tenant_id).get(number_id)
-    try:
-        await number_lifecycle.release_if_platform_owned(db, number)
-    except number_lifecycle.NumberReleaseError as exc:
-        raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc)) from exc
+    """Stops routing the number here. The number itself stays on the Exotel account."""
     await PhoneNumberRepository(db, ctx.tenant_id).delete(number_id)
     await db.commit()
-
-
-@router.get("/phone-numbers/available", response_model=list[AvailableNumber])
-async def search_phone_numbers(
-    country: str = Query(default="US", min_length=2, max_length=2),
-    area_code: str | None = Query(default=None, max_length=5),
-    ctx: RequestContext = Depends(require_permission(Permissions.AGENTS_MANAGE)),
-    db: AsyncSession = Depends(get_db),
-) -> list[AvailableNumber]:
-    """Numbers this workspace could buy on its own Twilio account."""
-    if await uses_platform_twilio(db, ctx.tenant_id):
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, OWN_ACCOUNT_MESSAGE)
-    try:
-        credentials = await get_twilio_credentials(db, ctx.tenant_id)
-        numbers = search_available_numbers(
-            country=country, area_code=area_code, credentials=credentials
-        )
-    except (TwilioClientError, TwilioException) as exc:
-        raise HTTPException(status.HTTP_424_FAILED_DEPENDENCY, str(exc)) from exc
-    return [AvailableNumber(**n) for n in numbers]
-
-
-@router.post(
-    "/phone-numbers/provision", response_model=PhoneNumberRead, status_code=status.HTTP_201_CREATED
-)
-async def provision_phone_number(
-    payload: PhoneNumberProvision,
-    ctx: RequestContext = Depends(require_permission(Permissions.AGENTS_MANAGE)),
-    db: AsyncSession = Depends(get_db),
-) -> PhoneNumber:
-    """Buys the number on this workspace's own Twilio account and wires its
-    voice webhook here. An Indian number is added from Exotel, not bought here."""
-    await plans.ensure_can_create(db, ctx.tenant_id, "phone_numbers")  # before spending money
-    await _require_own_agent(db, ctx.tenant_id, payload.ai_agent_id)  # before spending money
-    on_platform = await uses_platform_twilio(db, ctx.tenant_id)
-    if on_platform:
-        await plans.ensure_platform_number_purchase(db, ctx.tenant_id)
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, OWN_ACCOUNT_MESSAGE)
-    settings = get_settings()
-    voice_webhook_url = f"{settings.public_base_url}/api/v1/webhooks/telephony/twilio/voice"
-
-    try:
-        credentials = await get_twilio_credentials(db, ctx.tenant_id)
-        provider_sid = purchase_number(
-            phone_number=payload.phone_number,
-            voice_webhook_url=voice_webhook_url,
-            credentials=credentials,
-        )
-    except (TwilioClientError, TwilioException) as exc:
-        raise HTTPException(status.HTTP_424_FAILED_DEPENDENCY, str(exc)) from exc
-
-    return await _save_number(
-        db,
-        ctx.tenant_id,
-        e164_number=payload.phone_number,
-        provider_sid=provider_sid,
-        ai_agent_id=payload.ai_agent_id,
-        platform_owned=on_platform,
-    )

@@ -108,11 +108,18 @@ async def _workspace_with_number(client: AsyncClient, slug: str) -> dict:
     agent = await client.post(
         "/api/v1/ai-agents", headers=_auth(tokens), json={"name": "Caller", "greeting": "Hi"}
     )
-    await client.post(
+    exotel = await client.post(
+        "/api/v1/integrations/exotel",
+        headers=_auth(tokens),
+        json={"account_sid": "acme1", "api_key": "k", "api_token": "t", "subdomain": "api.exotel.com"},
+    )
+    assert exotel.status_code == 201, exotel.text
+    number = await client.post(
         "/api/v1/phone-numbers",
         headers=_auth(tokens),
         json={"e164_number": "+919800011111", "ai_agent_id": agent.json()["id"]},
     )
+    assert number.status_code == 201, number.text
     for n, phone in enumerate(["+919800000001", "+919800000002"]):
         r = await client.post(
             "/api/v1/customers", headers=_auth(tokens), json={"name": f"C{n}", "phone": phone}

@@ -33,9 +33,8 @@ def platform_accounts(monkeypatch: pytest.MonkeyPatch):
     for name, value in {
         "SARVAM_API_KEY": "platform-sarvam",
         "DEEPGRAM_API_KEY": "platform-deepgram",
-        "ELEVENLABS_API_KEY": "platform-eleven",
-        "MANAGED_PROVIDERS": "sarvam,deepgram,elevenlabs,llm",
-        "MANAGED_MINUTE_EXTRAS": "deepgram:0.2,elevenlabs:1,llm:0",
+        "MANAGED_PROVIDERS": "sarvam,deepgram,llm",
+        "MANAGED_MINUTE_EXTRAS": "deepgram:0.2,llm:0",
     }.items():
         monkeypatch.setenv(name, value)
     get_settings.cache_clear()
@@ -52,9 +51,7 @@ async def _connect(client: AsyncClient, auth: dict, monkeypatch: pytest.MonkeyPa
     async def ok(*_a, **_k):
         return None
 
-    monkeypatch.setattr("app.api.v1.integrations.check_elevenlabs_key", ok)
     monkeypatch.setattr("app.api.v1.integrations.check_deepgram_key", ok)
-    await client.post("/api/v1/integrations/elevenlabs", headers=auth, json={"api_key": "own-eleven"})
     await client.post("/api/v1/integrations/deepgram", headers=auth, json={"api_key": "own-deepgram"})
 
 
@@ -66,7 +63,12 @@ def test_nothing_is_shared_until_the_owner_switches_it_on(monkeypatch: pytest.Mo
         assert not managed.available("deepgram")
         monkeypatch.setenv("MANAGED_PROVIDERS", "deepgram")
         get_settings.cache_clear()
-        assert managed.available("deepgram") and not managed.available("elevenlabs")
+        assert managed.available("deepgram")
+        # ElevenLabs was removed: a leftover entry in MANAGED_PROVIDERS offers nothing.
+        monkeypatch.setenv("MANAGED_PROVIDERS", "deepgram,elevenlabs")
+        monkeypatch.setenv("ELEVENLABS_API_KEY", "k")
+        get_settings.cache_clear()
+        assert not managed.available("elevenlabs") and "elevenlabs" not in managed.PROVIDERS
     finally:
         monkeypatch.undo()
         get_settings.cache_clear()
@@ -79,14 +81,14 @@ def test_sarvam_is_offered_from_the_platform_key_alone(monkeypatch: pytest.Monke
     get_settings.cache_clear()
     try:
         assert managed.available("sarvam")
-        assert not managed.available("deepgram") and not managed.available("elevenlabs")
+        assert not managed.available("deepgram")
     finally:
         monkeypatch.undo()
         get_settings.cache_clear()
 
 
 def test_extra_minutes_are_read_from_settings(platform_accounts) -> None:
-    assert managed.extra_minutes("deepgram") == 0.2 and managed.extra_minutes("elevenlabs") == 1.0
+    assert managed.extra_minutes("deepgram") == 0.2 and managed.extra_minutes("llm") == 0.0
     assert managed.extra_minutes("sarvam") == 0.0 and managed.extra_minutes("unknown") == 0.0
 
 
@@ -147,25 +149,21 @@ async def test_the_language_model_defaults_to_sarvam_and_can_be_a_separate_callp
     assert isinstance(key, LlmEndpoint) and key.model == "fast-1" and key.label == "CallPlus AI"
 
 
-async def test_an_agent_can_use_callplus_voices_and_the_call_counts_extra_minutes(
-    client: AsyncClient, db_session: AsyncSession, platform_accounts, monkeypatch: pytest.MonkeyPatch
+async def test_an_agent_can_hear_with_callplus_deepgram_and_the_call_counts_extra_minutes(
+    client: AsyncClient, db_session: AsyncSession, platform_accounts
 ) -> None:
-    async def premade(_key):
-        return {"v-es"}
-
-    monkeypatch.setattr("app.services.voice_clones._premade_ids", premade)
     auth = await _signup(client, slug="premium-co")
     tenant = await _tenant_id(client, auth)
     # No keys of its own: allowed because CallPlus's accounts are offered.
     made = await client.post(
         "/api/v1/ai-agents", headers=auth,
-        json={"name": "Line", "language": "es", "stt_provider": "deepgram", "tts_provider": "elevenlabs", "voice": "v-es"},
+        json={"name": "Line", "language": "hi-IN", "stt_provider": "deepgram", "tts_provider": "sarvam", "voice": "priya"},
     )
     assert made.status_code == 201, made.text
     agent = await db_session.get(AIAgent, uuid.UUID(made.json()["id"]))
     speech = await speech_settings(db_session, tenant, agent)
-    assert (speech["stt_api_key"], speech["tts_api_key"]) == ("platform-deepgram", "platform-eleven")
-    assert speech["cost_multiplier"] == 2.2  # 1 + 0.2 (Deepgram) + 1 (ElevenLabs)
+    assert (speech["stt_api_key"], speech["tts_api_key"]) == ("platform-deepgram", "platform-sarvam")
+    assert speech["cost_multiplier"] == 1.2  # 1 + 0.2 (Deepgram)
 
     call = Call(
         tenant_id=tenant, ai_agent_id=agent.id, direction=CallDirection.INBOUND, status=CallStatus.RINGING,
@@ -174,10 +172,10 @@ async def test_an_agent_can_use_callplus_voices_and_the_call_counts_extra_minute
     db_session.add(call)
     await db_session.commit()
     cfg = (await client.get(f"/api/v1/internal/calls/{call.id}/config", headers={"X-Internal-Token": get_settings().internal_service_token})).json()
-    assert cfg["tts_api_key"] == "platform-eleven" and cfg["tts_model"] == "eleven_flash_v2_5"
+    assert cfg["stt_api_key"] == "platform-deepgram" and cfg["tts_provider"] == "sarvam" and "tts_model" not in cfg
     assert "cost_multiplier" not in cfg
     await db_session.refresh(call)
-    assert float(call.cost_multiplier) == 2.2
+    assert float(call.cost_multiplier) == 1.2
 
 
 async def test_the_plan_counts_a_premium_call_at_its_multiplier(client: AsyncClient, db_session: AsyncSession) -> None:

@@ -358,16 +358,12 @@ async def test_campaign_pauses_instead_of_failing_contacts_when_a_cap_is_hit(mon
         campaign_id = str(campaign.id)
 
     dialled: list[str] = []
-    monkeypatch.setattr(
-        campaign_tasks,
-        "place_outbound_call",
-        lambda **kw: dialled.append(kw["to"]) or f"CA{len(dialled)}",
-    )
 
-    async def no_amd(db, agent_id):
-        return None
+    async def dial(db, call):
+        dialled.append(call.to_number)
+        return f"ex{len(dialled)}"
 
-    monkeypatch.setattr(campaign_tasks, "amd_callback_for_agent", no_amd)
+    monkeypatch.setattr(campaign_tasks.exotel, "place_outbound_call", dial)
     await campaign_tasks._run_campaign(campaign_id)
 
     assert len(dialled) == 1  # the daily cap of 1 allowed exactly one call

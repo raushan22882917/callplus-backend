@@ -1,20 +1,20 @@
 """Gateway-facing endpoint for Exotel calls (see app/services/exotel.py).
 
-When Exotel connects a call to the realtime gateway, the gateway asks here who owns it. This does
-what the Twilio voice webhook does for an inbound call (same blocklist, spam, plan and wallet
-checks, same customer and call records) and answers with the call id the gateway then uses for
-every turn. A refusal is a 4xx and the gateway hangs up.
+When Exotel connects a call to the realtime gateway, the gateway asks here who owns it. This runs
+the inbound checks (blocklist, spam protection, plan and wallet), creates the customer and call
+records and answers with the call id the gateway then uses for every turn. A refusal is a 4xx and
+the gateway hangs up.
 """
 
 import logging
 import uuid
 from datetime import UTC, datetime, timedelta
 
-from app.api.v1.telephony import _check_and_apply_spam_protection, _is_blocked
 from app.core.deps import get_db
 from app.core.internal_auth import require_internal_service
 from app.services import exotel, plans
 from app.services.call_finalize import TERMINAL_CALL_STATUSES
+from app.services.call_screening import check_and_apply_spam_protection, is_blocked
 from app.services.customer_lookup import find_or_create_customer_by_phone
 from app.workflows.dispatch import enqueue_workflow_trigger
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -116,10 +116,10 @@ async def start_call(
     if phone_number is None or phone_number.ai_agent_id is None:
         # Not one of this workspace's Exotel numbers, or nothing is set to answer it.
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No AI agent answers this number")
-    if await _is_blocked(db, tenant_id, from_number):
+    if await is_blocked(db, tenant_id, from_number):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Caller is blocked")
     tenant = await db.get(Tenant, tenant_id)
-    if await _check_and_apply_spam_protection(db, tenant, from_number):
+    if await check_and_apply_spam_protection(db, tenant, from_number):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Caller is blocked")
     try:
         await plans.ensure_inbound_allowed(db, tenant_id)

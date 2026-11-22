@@ -138,44 +138,8 @@ class RoutingPreview(BaseModel):
     targets: list[RoutingTargetRead]
 
 
-class TransferRequest(BaseModel):
-    mode: Literal["cold", "warm"] = "warm"
-    user_id: uuid.UUID | None = None
-    phone_number: str | None = None
-
-    _phone = field_validator("phone_number")(_e164)
-
-    @model_validator(mode="after")
-    def _one_target(self) -> "TransferRequest":
-        if (self.user_id is None) == (self.phone_number is None):
-            raise ValueError("provide exactly one of user_id or phone_number")
-        return self
 
 
-class ConferenceAddRequest(BaseModel):
-    user_id: uuid.UUID | None = None
-    phone_number: str | None = None
-
-    _phone = field_validator("phone_number")(_e164)
-
-    @model_validator(mode="after")
-    def _one_target(self) -> "ConferenceAddRequest":
-        if (self.user_id is None) == (self.phone_number is None):
-            raise ValueError("provide exactly one of user_id or phone_number")
-        return self
-
-
-class CallbackRequest(BaseModel):
-    note: str | None = Field(default=None, max_length=500)
-    priority: Literal["low", "medium", "high", "urgent"] = "medium"
-
-
-class ControlResult(BaseModel):
-    call_id: uuid.UUID
-    state: HandlerState
-    on_hold: bool
-    muted: bool
-    detail: str | None = None
 
 
 class HandoffMessage(BaseModel):
@@ -269,9 +233,3 @@ class LiveBoard(BaseModel):
     agents_by_status: dict[str, int]
     sla_breaches: list[SlaBreach]
     sla_policy_hours: dict[str, int]
-
-
-class SupervisorJoinRequest(BaseModel):
-    phone_number: str | None = None
-
-    _phone = field_validator("phone_number")(_e164)

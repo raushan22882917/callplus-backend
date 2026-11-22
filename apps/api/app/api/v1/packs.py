@@ -10,8 +10,8 @@ from app.core.audit import log_audit_event
 from app.core.config import get_settings
 from app.core.deps import RequestContext, get_db, require_permission
 from app.core.permissions import Permissions
-from app.integrations import paypal_client, razorpay_client
-from app.schemas.packs import PackCode, PackPayPalCapture, PackPurchaseCreate, PackPurchaseRead, PackVerify
+from app.integrations import razorpay_client
+from app.schemas.packs import PackCode, PackPurchaseCreate, PackPurchaseRead, PackVerify
 from app.services import packs, plans, wallet
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import HTMLResponse
@@ -128,17 +128,10 @@ async def create_purchase(
     tax = wallet.gst_split(quote["amount_paise"], state, settings.seller_state_code or None)
     receipt = f"pk_{uuid.uuid4().hex[:24]}"
     try:
-        if payload.provider == "paypal":
-            return_url, cancel_url = paypal_client.checkout_urls("packs")
-            order = await paypal_client.create_order(
-                amount_paise=tax["total"], receipt=receipt, custom_id=str(ctx.tenant_id),
-                return_url=return_url, cancel_url=cancel_url,
-            )
-        else:
-            order = await razorpay_client.create_order(
-                amount_paise=tax["total"], receipt=receipt, notes={"tenant_id": str(ctx.tenant_id), "kind": "packs"}
-            )
-    except (razorpay_client.RazorpayAPIError, paypal_client.PayPalAPIError) as exc:
+        order = await razorpay_client.create_order(
+            amount_paise=tax["total"], receipt=receipt, notes={"tenant_id": str(ctx.tenant_id), "kind": "packs"}
+        )
+    except razorpay_client.RazorpayAPIError as exc:
         raise HTTPException(status.HTTP_424_FAILED_DEPENDENCY, str(exc)) from exc
 
     purchase = PackPurchase(
@@ -146,8 +139,6 @@ async def create_purchase(
         items=quote["items"], bundle=quote["bundle"], allowances=quote["allowances"], period_days=quote["period_days"],
         amount_paise=quote["amount_paise"], discount_paise=quote["discount_paise"],
         cgst_paise=tax["cgst"], sgst_paise=tax["sgst"], igst_paise=tax["igst"], total_paise=tax["total"],
-        charged_cents=order.get("charged_cents") if payload.provider == "paypal" else None,
-        fx_inr_per_usd=order.get("fx_inr_per_usd") if payload.provider == "paypal" else None,
         billing_name=name, gstin=gstin, state_code=state, seller_state_code=settings.seller_state_code or None,
         created_by_user_id=ctx.user_id,
     )
@@ -163,9 +154,7 @@ async def create_purchase(
         "purchase_id": str(purchase.id),
         "provider": payload.provider,
         "order_id": order["id"],
-        "key_id": settings.razorpay_key_id if payload.provider == "razorpay" else None,
-        "client_id": settings.paypal_client_id if payload.provider == "paypal" else None,
-        "approve_url": order.get("approve_url") if payload.provider == "paypal" else None,
+        "key_id": settings.razorpay_key_id,
         "items": quote["items"],
         "bundle": quote["bundle"],
         "list_price_paise": quote["list_price_paise"],
@@ -174,8 +163,6 @@ async def create_purchase(
         "gst_paise": tax["gst"],
         "amount_paise": tax["total"],
         "currency": "INR",
-        "paypal_amount": order.get("value") if payload.provider == "paypal" else None,
-        "paypal_currency": order.get("currency") if payload.provider == "paypal" else None,
     }
 
 
@@ -201,8 +188,6 @@ async def verify_purchase(
     """The browser calls this right after Razorpay Checkout succeeds. The signature proves Razorpay confirmed this
     payment for this order; the webhook does the same if the browser never gets here."""
     purchase = await _own(db, ctx.tenant_id, purchase_id)
-    if purchase.provider == "paypal":
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Confirm a PayPal purchase with the capture endpoint")
     try:
         valid = razorpay_client.verify_checkout_signature(
             order_id=purchase.provider_order_id, payment_id=payload.payment_id, signature=payload.signature
@@ -225,51 +210,6 @@ async def _applied_again(db: AsyncSession, ctx: RequestContext, purchase: PackPu
         "invoice_number": purchase.invoice_number,
         "held": {c: {"expires_at": e["end"].isoformat()} for c, e in packs.active(tenant).items()},
     }
-
-
-async def _capture_paypal(db: AsyncSession, ctx: RequestContext, purchase: PackPurchase) -> dict:
-    if purchase.provider != "paypal":
-        raise HTTPException(status.HTTP_409_CONFLICT, "This purchase is paid with Razorpay")
-    try:
-        order = await paypal_client.capture_order(purchase.provider_order_id)
-    except paypal_client.PayPalAPIError as exc:
-        raise HTTPException(status.HTTP_424_FAILED_DEPENDENCY, str(exc)) from exc
-    payment_id = paypal_client.capture_payment_id(order, purchase.total_paise, expected_cents=purchase.charged_cents)
-    if payment_id is None:
-        raise HTTPException(status.HTTP_409_CONFLICT, "PayPal has not completed this payment")
-    applied = await packs.credit_paid_order(
-        db, order_id=purchase.provider_order_id, payment_id=payment_id, paid_paise=purchase.total_paise, provider="paypal"
-    )
-    if applied is not None:
-        return await _applied(db, ctx, purchase, "paypal")
-    await db.commit()
-    return await _applied_again(db, ctx, purchase)
-
-
-@router.post("/paypal/capture")
-async def paypal_return(
-    payload: PackPayPalCapture, ctx: RequestContext = Billing, db: AsyncSession = Depends(get_db)
-) -> dict:
-    """The billing page calls this when PayPal redirects back with the order id in `token`."""
-    purchase = (
-        await db.execute(
-            select(PackPurchase).where(
-                PackPurchase.provider_order_id == payload.order_id,
-                PackPurchase.tenant_id == ctx.tenant_id,
-                PackPurchase.provider == "paypal",
-            )
-        )
-    ).scalar_one_or_none()
-    if purchase is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "PayPal payment not found")
-    return await _capture_paypal(db, ctx, purchase)
-
-
-@router.post("/purchases/{purchase_id}/capture")
-async def capture_purchase(
-    purchase_id: uuid.UUID, ctx: RequestContext = Billing, db: AsyncSession = Depends(get_db)
-) -> dict:
-    return await _capture_paypal(db, ctx, await _own(db, ctx.tenant_id, purchase_id))
 
 
 @router.get("/purchases", response_model=list[PackPurchaseRead])

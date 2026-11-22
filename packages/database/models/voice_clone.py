@@ -19,7 +19,8 @@ class VoiceClone(Base, UUIDPrimaryKeyMixin, TenantScopedMixin, TimestampMixin):
 
     __tablename__ = "voice_clones"
 
-    provider: Mapped[str] = mapped_column(String(20), default="elevenlabs", nullable=False)
+    # "sarvam". Rows made before ElevenLabs was removed say "elevenlabs"; they still list and delete.
+    provider: Mapped[str] = mapped_column(String(20), default="sarvam", nullable=False)
     provider_voice_id: Mapped[str] = mapped_column(String(100), nullable=False)
     name: Mapped[str] = mapped_column(String(80), nullable=False)
     # Whose voice it is, as the person who recorded it stated it.

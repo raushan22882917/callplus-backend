@@ -287,13 +287,6 @@ def _exotel_dials(monkeypatch, *, status=200, body=None) -> list[dict]:
     return sent
 
 
-def _no_twilio(monkeypatch):
-    def refuse(**_kw):
-        raise AssertionError("an Exotel number must not dial through Twilio")
-
-    monkeypatch.setattr("app.api.v1.calls.place_outbound_call", refuse)
-
-
 async def _outbound_ready(client: AsyncClient, slug: str):
     tokens, key, agent_id = await _workspace(client, slug)
     resp = await client.put(
@@ -321,7 +314,6 @@ async def test_a_call_from_an_exotel_number_goes_out_through_exotel(
     client: AsyncClient, monkeypatch
 ):
     sent = _exotel_dials(monkeypatch)
-    _no_twilio(monkeypatch)
     tokens, _, agent_id = await _outbound_ready(client, "dial-out")
 
     resp = await _dial(client, tokens, agent_id)
@@ -345,7 +337,6 @@ async def test_without_a_flow_app_id_the_owner_is_told_where_to_add_it(
     client: AsyncClient, monkeypatch
 ):
     sent = _exotel_dials(monkeypatch)
-    _no_twilio(monkeypatch)
     tokens, _, agent_id = await _workspace(client, "no-flow")
 
     resp = await _dial(client, tokens, agent_id)

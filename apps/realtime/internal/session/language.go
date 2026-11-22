@@ -1,6 +1,10 @@
 package session
 
-import "unicode"
+import (
+	"unicode"
+
+	"callcenter/realtime/internal/backend"
+)
 
 // sttSilenceMs is the VAD pause Sarvam waits before closing an utterance. It was
 // 900ms; 600ms still tolerates a normal pause but takes 300ms off every turn.
@@ -91,4 +95,26 @@ func fallbackLanguage(agentLanguage string) string {
 		return "en-IN"
 	}
 	return speakable(agentLanguage)
+}
+
+// indianLanguage keeps an agent on an Indian language. Every agent speaks with Sarvam, which knows only Indian
+// languages; an agent saved earlier with another language (say "fr") is spoken in English (India).
+func indianLanguage(code string) string {
+	if code == "" || (code != "en-IN" && speakable(code) == "en-IN") {
+		return "en-IN"
+	}
+	return code
+}
+
+// defaultSarvamVoice is the voice the API also falls back to (app/integrations/credentials.py).
+const defaultSarvamVoice = "priya"
+
+// sarvamVoice is the voice to speak a call with. Sarvam is the only voice provider: a config naming another one
+// (an agent saved when ElevenLabs was offered, or an API from before its removal) carries a voice id Sarvam does not
+// know, so the call uses the default Sarvam voice instead of going silent.
+func sarvamVoice(cfg *backend.CallConfig) string {
+	if cfg.TTSProvider != "" && cfg.TTSProvider != "sarvam" {
+		return defaultSarvamVoice
+	}
+	return cfg.Voice
 }

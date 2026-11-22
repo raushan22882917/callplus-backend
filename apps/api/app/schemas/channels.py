@@ -4,7 +4,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-ChannelName = Literal["sms", "email", "web_chat", "web_form", "voicemail"]
+ChannelName = Literal["sms", "email", "web_chat", "web_form"]
 
 # Keys a tenant may store per channel. Anything else is rejected so the JSON
 # columns cannot be used as free-form storage.
@@ -41,14 +41,12 @@ CONFIG_KEYS: dict[str, set[str]] = {
         "voice_enabled",
     },
     "web_form": {"allowed_origins", "callback_followup", "success_message", "ticket_priority"},
-    "voicemail": {"greeting"},
 }
 CREDENTIAL_KEYS: dict[str, set[str]] = {
     "sms": set(),
     "email": {"webhook_secret"},
     "web_chat": set(),
     "web_form": set(),
-    "voicemail": set(),
 }
 
 
@@ -159,11 +157,12 @@ class ReplyPayload(BaseModel):
 
 
 class ClickToCallPayload(BaseModel):
+    """The AI agent phones the customer through the workspace's Exotel account."""
+
     to_number: str = Field(min_length=5, max_length=32, pattern=r"^\+[1-9]\d{4,18}$")
-    mode: Literal["ai", "bridge"] = "ai"
+    mode: Literal["ai"] = "ai"
     ai_agent_id: uuid.UUID | None = None
     from_number: str | None = Field(default=None, pattern=r"^\+[1-9]\d{4,18}$")
-    agent_phone: str | None = Field(default=None, pattern=r"^\+[1-9]\d{4,18}$")
 
 
 class ClickToCallRead(BaseModel):
@@ -173,30 +172,13 @@ class ClickToCallRead(BaseModel):
 
 
 class CallbackPayload(BaseModel):
-    mode: Literal["ai", "bridge"] = "ai"
+    mode: Literal["ai"] = "ai"
     ai_agent_id: uuid.UUID | None = None
     from_number: str | None = Field(default=None, pattern=r"^\+[1-9]\d{4,18}$")
-    agent_phone: str | None = Field(default=None, pattern=r"^\+[1-9]\d{4,18}$")
 
 
 class HandledPayload(BaseModel):
     handled: bool = True
-
-
-class VoicemailRead(BaseModel):
-    id: uuid.UUID
-    missed_call_id: uuid.UUID | None
-    customer_id: uuid.UUID | None
-    customer_name: str | None
-    from_number: str | None
-    to_number: str | None
-    recording_url: str | None
-    duration_seconds: int | None
-    transcription: str | None
-    transcription_status: str
-    handled: bool
-    handled_at: datetime | None
-    created_at: datetime
 
 
 class MissedCallRead(BaseModel):
@@ -211,4 +193,3 @@ class MissedCallRead(BaseModel):
     handled_at: datetime | None
     callback_call_id: uuid.UUID | None
     created_at: datetime
-    voicemail: VoicemailRead | None = None

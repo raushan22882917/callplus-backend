@@ -2,14 +2,14 @@
 
 A workspace chooses, per provider, between **CallPlus** (nothing to set up; minutes come out of the plan or
 wallet) and **its own account** (it pays the provider, and CallPlus does not charge those AI minutes again).
-Sarvam is offered as soon as SARVAM_API_KEY is set. Deepgram, ElevenLabs and a separate language model stay
-off until they are listed in MANAGED_PROVIDERS, because those minutes cost more.
+Sarvam is offered as soon as SARVAM_API_KEY is set. Deepgram and a separate language model stay off until they are
+listed in MANAGED_PROVIDERS, because those minutes cost more.
 """
 
 from app.core.config import get_settings
 from app.integrations.llm import LlmEndpoint
 
-PROVIDERS = ("sarvam", "deepgram", "elevenlabs", "llm")
+PROVIDERS = ("sarvam", "deepgram", "llm")
 
 
 def _listed() -> set[str]:
@@ -21,7 +21,6 @@ def platform_key(provider: str) -> str:
     return {
         "sarvam": s.sarvam_api_key,
         "deepgram": s.deepgram_api_key,
-        "elevenlabs": s.elevenlabs_api_key,
         "llm": s.managed_llm_api_key,
     }.get(provider, "")
 
@@ -38,12 +37,12 @@ def platform_llm_endpoint() -> LlmEndpoint | None:
 def available(provider: str) -> bool:
     """Is the platform's account offered for this provider?
 
-    Sarvam is the included price: the platform key alone is enough. Deepgram, ElevenLabs and a separate
-    language model must also be listed. "llm" with no separate model means Sarvam's model on that key.
+    Sarvam is the included price: the platform key alone is enough. Deepgram and a separate language model
+    must also be listed. "llm" with no separate model means Sarvam's model on that key.
     """
     if provider == "sarvam":
         return bool(platform_key("sarvam"))
-    if provider not in _listed():
+    if provider not in PROVIDERS or provider not in _listed():
         return False
     if provider == "llm":
         return platform_llm_endpoint() is not None or available("sarvam")

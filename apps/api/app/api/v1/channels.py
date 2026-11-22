@@ -1,12 +1,11 @@
-"""Omnichannel: SMS, email, website live chat, web forms, missed calls +
-voicemail, click-to-call and the unified inbox.
+"""Omnichannel: SMS, email, website live chat, web forms, missed calls,
+click-to-call and the unified inbox.
 
 Two kinds of routes live here. Staff routes use the normal JWT context
-(RequestContext). Public/webhook routes derive the tenant from something
-other than a JWT — the Twilio "To" number (SMS), an unguessable
-`public_key` stored in channel_settings (web chat, forms, email) — and
-authenticate the *request* by Twilio signature or by that key. Treat those
-lookups as the trust boundary.
+(RequestContext). Public/webhook routes derive the tenant from an
+unguessable `public_key` stored in channel_settings (web chat, forms,
+email) and authenticate the *request* by that key. Treat that lookup as the
+trust boundary.
 """
 
 import hashlib
@@ -20,16 +19,12 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 from urllib.parse import urlparse
 
-import httpx
-from app.api.v1.telephony import _is_blocked, _resolve_auth_token, _validate_request
-from app.core.audit import log_audit_event
 from app.core.config import get_settings
 from app.core.deps import RequestContext, get_db, require_permission
 from app.core.exceptions import NotFoundError
 from app.core.permissions import Permissions
 from app.integrations.channel_payloads import parse_email_payload
 from app.integrations.channel_senders import ChannelSendError
-from app.integrations.credentials import get_twilio_credentials
 from app.integrations.webchat_widget import WIDGET_JS
 from app.integrations.whatsapp import WhatsAppAPIError
 from app.schemas.channels import (
@@ -50,7 +45,6 @@ from app.schemas.channels import (
     SendTemplatePayload,
     ThreadMessage,
     ThreadRead,
-    VoicemailRead,
 )
 from app.services import channels as svc
 from app.services import channels_voice as voice
@@ -63,7 +57,7 @@ from app.services.webhooks import enqueue_webhook_event
 from app.services.whatsapp_inbound import default_agent_id
 from app.workflows.dispatch import enqueue_workflow_trigger
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
-from fastapi.responses import JSONResponse, PlainTextResponse
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -79,7 +73,6 @@ from packages.database.models import (
     Message,
     MessageDirection,
     MessageSender,
-    PhoneNumber,
     Tenant,
     Ticket,
     TicketComment,
@@ -93,27 +86,23 @@ from packages.database.models.channels import (
     ChannelSettings,
     ChannelThread,
     MissedCall,
-    Voicemail,
 )
 from packages.database.models.widget_lead import WidgetLead
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/channels", tags=["channels"])
 
-_EMPTY_TWIML = '<?xml version="1.0" encoding="UTF-8"?><Response/>'
 _CHANNEL_LABELS = {
     "sms": "SMS",
     "email": "Email",
     "web_chat": "Website live chat",
     "web_form": "Web forms",
-    "voicemail": "Voicemail",
 }
 _SETUP_NOTES = {
-    "sms": "In the Twilio console set the number's 'A message comes in' webhook (HTTP POST) to the URL below. Replies are sent from the same number.",
+    "sms": "SMS is not available: CallPlus no longer sends or receives text messages.",
     "email": "Point your inbound email provider (Mailgun route, SendGrid Inbound Parse, or your own IMAP poller) at the URL below with a POST of JSON or form fields. Replies are sent through the platform SMTP server with a Reply-To of your inbound address.",
     "web_chat": "Paste the snippet before </body> on every page where the chat bubble should appear.",
     "web_form": "POST fields name, email, phone, subject, message (JSON or form-encoded) to the URL below. Include a hidden field named 'website' (left empty) as a bot trap.",
-    "voicemail": "When a number you own has no AI agent assigned, callers can leave a message instead of being rejected. Transcripts arrive via Twilio.",
 }
 
 
@@ -251,10 +240,8 @@ def _snippet(public_key: str) -> str:
 def _settings_read(channel: str, row: ChannelSettings | None, all_rows: dict[str, ChannelSettings]) -> ChannelSettingsRead:
     urls = svc.webhook_urls({c: (r.public_key if r else None) for c, r in all_rows.items()})
     webhook = {
-        "sms": urls["sms"],
         "email": urls.get("email"),
         "web_form": urls.get("web_form"),
-        "voicemail": urls["voicemail"],
     }.get(channel)
     return ChannelSettingsRead(
         channel=channel,
@@ -367,55 +354,6 @@ async def _require_ready(db: AsyncSession, channel: str, row: ChannelSettings) -
                 422,
                 "Cannot enable email yet: connect Gmail, Microsoft, or your own SMTP mailbox first.",
             )
-
-
-# ------------------------------------------------------------------ SMS (Twilio)
-
-
-@router.post("/sms/webhook")
-async def sms_webhook(request: Request, db: AsyncSession = Depends(get_db)) -> Response:
-    form = dict((await request.form()).items())
-    to_number, from_number = form.get("To", ""), form.get("From", "")
-    phone = (
-        await db.execute(select(PhoneNumber).where(PhoneNumber.e164_number == to_number))
-    ).scalar_one_or_none()
-    auth_token = await _resolve_auth_token(db, phone.tenant_id if phone else None)
-    await _validate_request(request, form, auth_token=auth_token)
-
-    body = (form.get("Body") or "").strip()
-    empty = Response(content=_EMPTY_TWIML, media_type="application/xml")
-    if phone is None or not body or not from_number:
-        return empty
-    sms = await svc.get_channel_settings(db, phone.tenant_id, "sms")
-    if sms is None or not sms.enabled or await _is_blocked(db, phone.tenant_id, from_number):
-        return empty
-    message_sid = form.get("MessageSid") or form.get("SmsSid")
-    if await svc.message_already_seen(db, phone.tenant_id, message_sid):
-        return empty
-
-    agent = await svc.resolve_agent(db, phone.tenant_id, sms.ai_agent_id or phone.ai_agent_id)
-    customer, created = await find_or_create_customer_by_phone(db, phone.tenant_id, from_number)
-    conversation, _, _ = await svc.ensure_thread(
-        db,
-        phone.tenant_id,
-        ConversationChannel.SMS,
-        f"{from_number}|{to_number}",
-        customer_id=customer.id,
-        contact_address=from_number,
-        via_address=to_number,
-    )
-    outcome = await svc.process_inbound_text(
-        db,
-        tenant_id=phone.tenant_id,
-        agent=agent,
-        conversation=conversation,
-        text=body,
-        provider_message_id=message_sid,
-        customer_created=created,
-        source="sms",
-    )
-    await svc.send_ai_reply(db, outcome)
-    return empty
 
 
 # ------------------------------------------------------------------ email (generic inbound)
@@ -1062,77 +1000,7 @@ async def submit_web_form(public_key: str, request: Request, db: AsyncSession = 
     )
 
 
-# ------------------------------------------------------------------ missed calls + voicemail
-
-
-def _voicemail_read(v: Voicemail, customer_name: str | None, customer_id: uuid.UUID | None) -> VoicemailRead:
-    return VoicemailRead(
-        id=v.id,
-        missed_call_id=v.missed_call_id,
-        customer_id=customer_id,
-        customer_name=customer_name,
-        from_number=v.from_number,
-        to_number=v.to_number,
-        recording_url=v.recording_url,
-        duration_seconds=v.duration_seconds,
-        transcription=v.transcription,
-        transcription_status=v.transcription_status,
-        handled=v.handled,
-        handled_at=v.handled_at,
-        created_at=v.created_at,
-    )
-
-
-async def _missed_for_sid(db: AsyncSession, call_sid: str | None) -> MissedCall | None:
-    if not call_sid:
-        return None
-    return (
-        await db.execute(
-            select(MissedCall)
-            .where(MissedCall.provider_call_sid == call_sid, MissedCall.reason == "voicemail")
-            .order_by(MissedCall.created_at.desc())
-            .limit(1)
-        )
-    ).scalars().first()
-
-
-@router.post("/voicemail/recording")
-async def voicemail_recording(request: Request, db: AsyncSession = Depends(get_db)) -> Response:
-    form = dict((await request.form()).items())
-    missed = await _missed_for_sid(db, form.get("CallSid"))
-    await _validate_request(
-        request, form, auth_token=await _resolve_auth_token(db, missed.tenant_id if missed else None)
-    )
-    if missed is not None and form.get("RecordingStatus", "completed") == "completed":
-        duration = form.get("RecordingDuration", "")
-        await voice.upsert_voicemail(
-            db,
-            missed,
-            recording_sid=form.get("RecordingSid"),
-            recording_url=form.get("RecordingUrl"),
-            duration=int(duration) if duration.isdigit() else None,
-        )
-    return PlainTextResponse("")
-
-
-@router.post("/voicemail/transcription")
-async def voicemail_transcription(request: Request, db: AsyncSession = Depends(get_db)) -> Response:
-    form = dict((await request.form()).items())
-    missed = await _missed_for_sid(db, form.get("CallSid"))
-    await _validate_request(
-        request, form, auth_token=await _resolve_auth_token(db, missed.tenant_id if missed else None)
-    )
-    if missed is not None:
-        done = form.get("TranscriptionStatus") == "completed"
-        await voice.upsert_voicemail(
-            db,
-            missed,
-            recording_sid=form.get("RecordingSid"),
-            recording_url=form.get("RecordingUrl"),
-            transcription=form.get("TranscriptionText") if done else None,
-            transcription_status="completed" if done else "failed",
-        )
-    return PlainTextResponse("")
+# ------------------------------------------------------------------ missed calls
 
 
 @router.get("/missed-calls", response_model=list[MissedCallRead])
@@ -1153,22 +1021,12 @@ async def list_missed_calls(
     rows = (
         await db.execute(query.order_by(MissedCall.created_at.desc()).limit(limit).offset(offset))
     ).all()
-    ids = [m.id for m, _ in rows]
-    voicemails: dict[uuid.UUID, Voicemail] = {}
-    if ids:
-        for v in (
-            await db.execute(select(Voicemail).where(Voicemail.missed_call_id.in_(ids)))
-        ).scalars():
-            voicemails[v.missed_call_id] = v
-    out = []
-    for missed, name in rows:
-        item = MissedCallRead.model_validate(
+    return [
+        MissedCallRead.model_validate(
             {**{c: getattr(missed, c) for c in MissedCallRead.model_fields if hasattr(missed, c)}, "customer_name": name}
         )
-        v = voicemails.get(missed.id)
-        item.voicemail = _voicemail_read(v, name, missed.customer_id) if v else None
-        out.append(item)
-    return out
+        for missed, name in rows
+    ]
 
 
 async def _get_missed(db: AsyncSession, tenant_id: uuid.UUID, missed_id: uuid.UUID) -> MissedCall:
@@ -1205,94 +1063,13 @@ async def callback_missed_call(
     if not missed.from_number or not missed.from_number.startswith("+"):
         raise HTTPException(422, "This caller's number is not available to call back")
     call = await _place_call(
-        db, ctx.tenant_id, to_number=missed.from_number, mode=payload.mode,
+        db, ctx.tenant_id, to_number=missed.from_number,
         ai_agent_id=payload.ai_agent_id, from_number=payload.from_number or missed.to_number,
-        agent_phone=payload.agent_phone,
     )
     missed.callback_call_id = call.id
     voice.mark_handled(missed, ctx.user_id, True)
     await db.commit()
     return ClickToCallRead(call_id=call.id, status=call.status.value, mode=payload.mode)
-
-
-@router.get("/voicemails", response_model=list[VoicemailRead])
-async def list_voicemails(
-    handled: bool | None = None,
-    limit: int = Query(default=50, ge=1, le=200),
-    offset: int = Query(default=0, ge=0),
-    ctx: RequestContext = Depends(require_permission(Permissions.CALLS_READ)),
-    db: AsyncSession = Depends(get_db),
-) -> list[VoicemailRead]:
-    query = (
-        select(Voicemail, Customer.name, Customer.id)
-        .outerjoin(MissedCall, MissedCall.id == Voicemail.missed_call_id)
-        .outerjoin(Customer, Customer.id == MissedCall.customer_id)
-        .where(Voicemail.tenant_id == ctx.tenant_id)
-    )
-    if handled is not None:
-        query = query.where(Voicemail.handled == handled)
-    rows = (
-        await db.execute(query.order_by(Voicemail.created_at.desc()).limit(limit).offset(offset))
-    ).all()
-    return [_voicemail_read(v, name, cid) for v, name, cid in rows]
-
-
-@router.get("/voicemails/{voicemail_id}/recording")
-async def get_voicemail_recording(
-    voicemail_id: uuid.UUID,
-    ctx: RequestContext = Depends(require_permission(Permissions.CALLS_READ)),
-    db: AsyncSession = Depends(get_db),
-) -> Response:
-    """Streams the recording through the API: Twilio recording URLs need the
-    account credentials, which a browser must not have. Audit-logged."""
-    voicemail = await db.get(Voicemail, voicemail_id)
-    if voicemail is None or voicemail.tenant_id != ctx.tenant_id:
-        raise NotFoundError("Voicemail not found")
-    if not voicemail.recording_url:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "No recording for this voicemail")
-    if urlparse(voicemail.recording_url).hostname != "api.twilio.com":
-        raise HTTPException(status.HTTP_502_BAD_GATEWAY, "Unsupported recording location")
-    credentials = await get_twilio_credentials(db, ctx.tenant_id)
-    async with httpx.AsyncClient(timeout=30, follow_redirects=True) as http:
-        upstream = await http.get(
-            voicemail.recording_url, auth=(credentials.account_sid, credentials.auth_token)
-        )
-    if upstream.status_code != 200:
-        raise HTTPException(status.HTTP_502_BAD_GATEWAY, "Recording is not available yet")
-    await log_audit_event(
-        db,
-        tenant_id=ctx.tenant_id,
-        actor_user_id=ctx.user_id,
-        action="voicemail.recording_accessed",
-        resource_type="voicemail",
-        resource_id=voicemail.id,
-    )
-    await db.commit()
-    return Response(content=upstream.content, media_type="audio/mpeg")
-
-
-@router.post("/voicemails/{voicemail_id}/handled", response_model=VoicemailRead)
-async def set_voicemail_handled(
-    voicemail_id: uuid.UUID,
-    payload: HandledPayload,
-    ctx: RequestContext = Depends(require_permission(Permissions.CALLS_MANAGE)),
-    db: AsyncSession = Depends(get_db),
-) -> VoicemailRead:
-    voicemail = await db.get(Voicemail, voicemail_id)
-    if voicemail is None or voicemail.tenant_id != ctx.tenant_id:
-        raise NotFoundError("Voicemail not found")
-    voice.mark_handled(voicemail, ctx.user_id, payload.handled)
-    name = cid = None
-    if voicemail.missed_call_id:
-        missed = await db.get(MissedCall, voicemail.missed_call_id)
-        if missed and missed.customer_id:
-            cid = missed.customer_id
-            customer = await db.get(Customer, cid)
-            name = customer.name if customer else None
-        if missed and payload.handled:
-            voice.mark_handled(missed, ctx.user_id, True)
-    await db.commit()
-    return _voicemail_read(voicemail, name, cid)
 
 
 # ------------------------------------------------------------------ web calls (browser voice)
@@ -1360,14 +1137,14 @@ async def webcall_start(public_key: str, request: Request, db: AsyncSession = De
 
 
 async def _place_call(
-    db: AsyncSession, tenant_id: uuid.UUID, *, to_number: str, mode: str,
-    ai_agent_id: uuid.UUID | None, from_number: str | None, agent_phone: str | None,
+    db: AsyncSession, tenant_id: uuid.UUID, *, to_number: str,
+    ai_agent_id: uuid.UUID | None, from_number: str | None,
 ) -> Call:
+    """The AI agent phones the customer through the workspace's Exotel account."""
     try:
-        return await voice.place_click_to_call(
-            db, tenant_id, to_number=to_number, mode=mode,
-            ai_agent_id=str(ai_agent_id) if ai_agent_id else None,
-            from_number=from_number, agent_phone=agent_phone,
+        return await place_ai_outbound_call(
+            db, tenant_id, to_number=to_number,
+            ai_agent_id=str(ai_agent_id) if ai_agent_id else None, from_number=from_number,
         )
     except OutboundCallError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
@@ -1380,29 +1157,10 @@ async def click_to_call(
     db: AsyncSession = Depends(get_db),
 ) -> ClickToCallRead:
     call = await _place_call(
-        db, ctx.tenant_id, to_number=payload.to_number, mode=payload.mode,
-        ai_agent_id=payload.ai_agent_id, from_number=payload.from_number, agent_phone=payload.agent_phone,
+        db, ctx.tenant_id, to_number=payload.to_number,
+        ai_agent_id=payload.ai_agent_id, from_number=payload.from_number,
     )
     return ClickToCallRead(call_id=call.id, status=call.status.value, mode=payload.mode)
-
-
-@router.post("/click-to-call/bridge")
-async def click_to_call_bridge(
-    call_id: uuid.UUID, request: Request, db: AsyncSession = Depends(get_db)
-) -> Response:
-    """Twilio fetches this once the staff member picks up, to dial the customer."""
-    form = dict((await request.form()).items())
-    call = await db.get(Call, call_id)
-    if call is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Call not found")
-    await _validate_request(request, form, auth_token=await _resolve_auth_token(db, call.tenant_id))
-    if call.started_at is None:
-        call.started_at = datetime.now(UTC)
-        await db.commit()
-    return Response(
-        content=voice.bridge_twiml(customer_number=call.to_number or "", caller_id=call.from_number),
-        media_type="application/xml",
-    )
 
 
 # ------------------------------------------------------------------ unified inbox

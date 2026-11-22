@@ -19,7 +19,7 @@ from packages.database.models import Customer
 
 
 def normalize_phone(phone: str) -> str:
-    """One format for every channel: '+' and digits. Twilio sends '+919…',
+    """One format for every channel: '+' and digits. A carrier may send '+919…',
     WhatsApp sends '919…' (no plus); without this the same person became two
     customers, and a call never saw what they'd said on WhatsApp."""
     raw = (phone or "").strip()

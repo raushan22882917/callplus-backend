@@ -26,8 +26,8 @@ class AIAgent(Base, UUIDPrimaryKeyMixin, TenantScopedMixin, TimestampMixin):
     )
     language: Mapped[str] = mapped_column(String(10), default="en-IN", nullable=False)
     voice: Mapped[str | None] = mapped_column(String(100))
-    # Who hears and who speaks for this agent: "sarvam" (India) or, with the workspace's own key,
-    # "deepgram" to hear and "elevenlabs" to speak (the rest of the world). See app/integrations/providers.py.
+    # Who hears and who speaks for this agent: Sarvam, or "deepgram" to hear. Sarvam is the only voice; agents saved
+    # with "elevenlabs" (removed) speak with the default Sarvam voice. See app/integrations/providers.py.
     stt_provider: Mapped[str] = mapped_column(
         String(20), default="sarvam", server_default="sarvam", nullable=False
     )
@@ -71,9 +71,8 @@ class AIAgent(Base, UUIDPrimaryKeyMixin, TenantScopedMixin, TimestampMixin):
         nullable=False,
     )
 
-    # Outbound answering-machine detection (Twilio async AMD). When on, a call
-    # that a machine answers is ended, or, if voicemail_message is set, that
-    # message is spoken after the beep and then the call hangs up.
+    # Outbound answering-machine detection. No longer used: the carrier that
+    # offered it was removed. Kept so existing rows and API payloads still load.
     detect_voicemail: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default=expression.false(), nullable=False
     )

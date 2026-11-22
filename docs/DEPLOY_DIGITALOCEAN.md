@@ -34,7 +34,7 @@ Create three `A` records pointing at the droplet's IP, for example:
 |---|---|
 | `app.yourdomain.com` | the dashboard |
 | `api.yourdomain.com` | the API, chat widget script, webhooks, MCP |
-| `rt.yourdomain.com` | Twilio's live-call audio (WebSocket) |
+| `rt.yourdomain.com` | live-call audio from Exotel and browser calls (WebSocket) |
 
 Wait until they resolve before step 4, or Caddy cannot get certificates.
 
@@ -50,7 +50,7 @@ This installs Docker, the firewall, fail2ban, automatic security updates, swap, 
 cp .env.example .env
 ./gen-secrets.sh        # paste the five generated lines into .env
 ```
-Fill in the rest of `.env` (domains, Sarvam, Twilio, Razorpay, Meta, seller details). Keep this
+Fill in the rest of `.env` (domains, Sarvam, Razorpay, Meta, seller details). Keep this
 file private: it is git-ignored and deploy.sh copies it to the server with mode 600. Set
 `META_WHATSAPP_VERIFY_TOKEN` to something of your own; production refuses the default.
 
@@ -62,14 +62,12 @@ It copies the code, builds the images on the server, starts everything and waits
 healthy (migrations run when the API starts). Run the same command for every later update; data is kept.
 
 ## 5. Point the providers at the new server
-- **Twilio** (each number): voice webhook `https://api.yourdomain.com/api/v1/webhooks/telephony/twilio/voice`
-  and status callback `.../twilio/status`, exactly as they are set today but on the new domain.
-  Media streams use `wss://rt.yourdomain.com/ws/twilio` (the API tells Twilio this itself).
+- **Exotel:** each workspace's flow streams to `wss://rt.yourdomain.com/ws/exotel?k=...` (shown in
+  Integrations → Exotel). Status callbacks are set per call by the API. Twilio was removed.
 - **Razorpay:** webhook `https://api.yourdomain.com/api/v1/webhooks/payment/razorpay` with the same
   secret as `RAZORPAY_WEBHOOK_SECRET`; enable `payment.captured`, `order.paid` and the subscription events.
 - **Meta:** WhatsApp callback `https://api.yourdomain.com/api/v1/webhooks/whatsapp/meta`
   with your verify token.
-- **Twilio SMS** (if used): `https://api.yourdomain.com/api/v1/channels/sms/webhook`.
 - **Chat widgets** already on customers' sites load `widget.js` from the old API address. Keep the old
   address answering (or have customers paste the new snippet) until they are moved.
 

@@ -21,8 +21,8 @@ Written 2026-11-13 from the code and deploy files. Nothing here was load-tested 
 - **Gateway:** about 1–2 MB and a few goroutines per call, so 1–2 GB of memory and perhaps 5–10 cores for audio conversion. Plan 3 nodes at about 400 calls each, with `MAX_SESSIONS` set to match.
 - **Turn path:** a caller speaks a turn every 6–10 seconds, so 100–170 turns per second. Each turn is a streamed LLM reply of 1–3 seconds, so 150–500 streams are open at once, and each turn does several database reads and writes. That is hundreds of queries per second.
 - **Connections:** 16 API workers at 20 connections each is 320, which is more than Postgres allows (100). PgBouncer in transaction mode fixes this.
-- **Provider concurrency:** this is the likeliest real ceiling. 1,000 calls means about 1,000 open speech-to-text streams and many text-to-speech requests. Self-serve Deepgram, ElevenLabs and Sarvam plans usually cap concurrency far below that. Get written concurrency limits for each, or negotiate enterprise limits, before promising anyone 1,000.
-- **Telephony:** Twilio defaults to about 1 call per second of new calls. Exotel limits concurrent channels per account. Ramping 1,000 outbound calls at 10 per second takes 100 seconds. Ask each carrier to raise limits.
+- **Provider concurrency:** this is the likeliest real ceiling. 1,000 calls means about 1,000 open speech-to-text streams and many text-to-speech requests. Self-serve Deepgram and Sarvam plans usually cap concurrency far below that. Get written concurrency limits for each, or negotiate enterprise limits, before promising anyone 1,000.
+- **Telephony:** Exotel limits concurrent channels per account. Ramping 1,000 outbound calls at 10 per second takes 100 seconds. Ask each carrier to raise limits.
 - **Cost:** voice provider usage will dwarf server cost. At 1,000 calls for an hour, that is 60,000 minutes of provider charges.
 
 ## Suggested topology for 1,000 calls

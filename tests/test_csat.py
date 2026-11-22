@@ -1,7 +1,6 @@
 """CSAT surveys: scheduling rules, sending (WhatsApp/SMS), reply capture, reporting."""
 
 from datetime import UTC, datetime, timedelta
-from types import SimpleNamespace
 
 import pytest
 from app.services import csat
@@ -12,7 +11,6 @@ from packages.database.models import (
     Call,
     CallDirection,
     CallStatus,
-    ChannelSettings,
     Conversation,
     ConversationChannel,
     Customer,
@@ -307,40 +305,3 @@ async def test_settings_api_validates_and_is_tenant_scoped(client: AsyncClient):
     assert (await client.patch("/api/v1/csat/settings", headers=headers, json={"channel": "fax"})).status_code == 422
     assert (await client.patch("/api/v1/csat/settings", headers=headers, json={"delay_minutes": -1})).status_code == 422
     assert (await client.get("/api/v1/csat/settings")).status_code == 401
-
-
-async def test_inbound_sms_rating_is_stored_and_not_sent_to_the_ai(client: AsyncClient, monkeypatch, sent):
-    from app.services import channels as channel_service
-    from packages.database.models import PhoneNumber
-
-    tenant_id, customer_id = await _tenant(channel="sms", cooldown_hours=0, delay_minutes=0)
-    async with session_scope() as db:
-        db.add(PhoneNumber(tenant_id=tenant_id, e164_number="+15559990000"))
-        db.add(ChannelSettings(tenant_id=tenant_id, channel="sms", enabled=True, config={}))
-        await db.commit()
-    await _schedule(tenant_id, customer_id, call_duration_seconds=60)
-    async with session_scope() as db:
-        await csat.send_due_surveys(db)
-
-    replies: list[str] = []
-
-    async def fake_deliver(db, conversation, text):
-        replies.append(text)
-
-    monkeypatch.setattr(channel_service, "deliver_reply", fake_deliver)
-
-    async def no_ai(**kwargs):
-        raise AssertionError("the AI must not see a CSAT rating")
-
-    monkeypatch.setattr(channel_service, "run_turn", no_ai)
-    resp = await client.post(
-        "/api/v1/channels/sms/webhook",
-        data={"To": "+15559990000", "From": "+15551230000", "Body": "4 nice", "MessageSid": "SM1"},
-    )
-    assert resp.status_code == 200
-    assert replies == ["Thank you for your feedback!"]
-    async with session_scope() as db:
-        survey = (await db.execute(select(CsatSurvey))).scalar_one()
-        assert survey.rating == 4 and survey.comment == "nice"
-        texts = [m.text for m in (await db.execute(select(Message).order_by(Message.created_at))).scalars()]
-        assert texts == ["4 nice", "Thank you for your feedback!"]

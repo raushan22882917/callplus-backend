@@ -7,7 +7,6 @@ from app.core.exceptions import NotFoundError
 from app.core.permissions import Permissions
 from app.core.repository import TenantScopedRepository
 from app.core.config import get_settings
-from app.integrations import paypal_client
 from app.integrations.razorpay_client import RazorpayAPIError
 from app.integrations.razorpay_client import cancel_subscription as razorpay_cancel_subscription
 from app.integrations.razorpay_client import create_order as razorpay_create_order
@@ -19,7 +18,6 @@ from app.schemas.billing import (
     CreateSubscriptionRequest,
     InvoiceCheckout,
     InvoiceConfirm,
-    InvoicePayPalConfirm,
     InvoiceRead,
     PlanAdminRead,
     PlanCreate,
@@ -232,41 +230,18 @@ async def checkout_invoice(
             )
         except RazorpayAPIError as exc:
             razorpay_error = exc
-    elif money != "USD":
-        razorpay_error = RazorpayAPIError(f"This invoice is in {money}. Razorpay charges rupees and PayPal charges dollars.")
-    paypal_id = None
-    paypal_url = None
-    paypal_amount = None
-    paypal_error: paypal_client.PayPalAPIError | None = None
-    if settings.paypal_client_id and settings.paypal_client_secret and money in ("INR", "USD"):
-        try:
-            return_url, cancel_url = paypal_client.checkout_urls("invoice", invoice=str(invoice.id))
-            paypal = await paypal_client.create_order(
-                amount_paise=invoice.amount_paise,
-                receipt=str(invoice.id),
-                custom_id=str(invoice.id),
-                return_url=return_url,
-                cancel_url=cancel_url,
-                currency=money,
-            )
-        except paypal_client.PayPalAPIError as exc:
-            paypal_error = exc
-        else:
-            paypal_id, paypal_url = paypal["id"], paypal.get("approve_url")
-            paypal_amount = paypal.get("value")
-    if order is None and paypal_id is None:
-        failed = paypal_error or razorpay_error
-        raise HTTPException(status.HTTP_424_FAILED_DEPENDENCY, str(failed) if failed else "No payment method is configured")
+    else:
+        razorpay_error = RazorpayAPIError(f"This invoice is in {money}. CallPlus charges in rupees only.")
+    if order is None:
+        raise HTTPException(
+            status.HTTP_424_FAILED_DEPENDENCY, str(razorpay_error) if razorpay_error else "No payment method is configured"
+        )
     return InvoiceCheckout(
-        key_id=settings.razorpay_key_id if order else None,
-        order_id=order["id"] if order else None,
+        key_id=settings.razorpay_key_id,
+        order_id=order["id"],
         amount_paise=invoice.amount_paise,
         currency=invoice.currency,
         description=description,
-        paypal_order_id=paypal_id,
-        paypal_approve_url=paypal_url,
-        paypal_amount=paypal_amount,
-        paypal_currency="USD" if paypal_id else None,
     )
 
 
@@ -310,50 +285,6 @@ async def confirm_invoice(
         resource_type="invoice",
         resource_id=invoice.id,
         extra={"amount_paise": invoice.amount_paise, "via": "razorpay"},
-    )
-    await db.commit()
-    await db.refresh(invoice)
-    return invoice
-
-
-@router.post("/invoices/{invoice_id}/paypal", response_model=InvoiceRead)
-async def confirm_invoice_paypal(
-    invoice_id: uuid.UUID,
-    payload: InvoicePayPalConfirm,
-    ctx: RequestContext = Depends(require_permission(Permissions.BILLING_MANAGE)),
-    db: AsyncSession = Depends(get_db),
-) -> Invoice:
-    """Captures a PayPal order the workspace approved, and marks the invoice paid when the amount matches."""
-    order_id = payload.order_id
-    invoice = await InvoiceRepository(db, ctx.tenant_id).get(invoice_id)
-    if invoice.status == InvoiceStatus.PAID:
-        return invoice
-    if invoice.status != InvoiceStatus.PENDING:
-        raise HTTPException(status.HTTP_409_CONFLICT, "This invoice is not waiting for a payment.")
-    try:
-        order = await paypal_client.capture_order(order_id)
-    except paypal_client.PayPalAPIError as exc:
-        raise HTTPException(status.HTTP_424_FAILED_DEPENDENCY, str(exc)) from exc
-    payment_id = paypal_client.capture_payment_id(
-        order, invoice.amount_paise, currency=invoice.currency or "INR"
-    )
-    if payment_id is None:
-        raise HTTPException(status.HTTP_409_CONFLICT, "PayPal has not completed this payment.")
-    units = (order.get("purchase_units") or [{}])
-    custom = str((units[0] or {}).get("custom_id") or "")
-    if custom != str(invoice.id):
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "This PayPal order is for a different invoice.")
-    invoice.status = InvoiceStatus.PAID
-    invoice.paid_at = datetime.now(UTC)
-    invoice.external_payment_id = payment_id[:64]
-    await log_audit_event(
-        db,
-        tenant_id=ctx.tenant_id,
-        actor_user_id=ctx.user_id,
-        action="invoice.paid",
-        resource_type="invoice",
-        resource_id=invoice.id,
-        extra={"amount_paise": invoice.amount_paise, "via": "paypal"},
     )
     await db.commit()
     await db.refresh(invoice)

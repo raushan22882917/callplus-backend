@@ -256,62 +256,11 @@ CONVERSATION_RULES = (
     "and never ask further questions after that."
 )
 
-# For an agent that hears with Deepgram or speaks with ElevenLabs: the same conversation protocol without the
-# India-specific register, scripts and units. The voice says whatever the reply is written in, in its normal script.
-INTERNATIONAL_HUMAN_VOICE_RULES = (
-    "\n\nSound like a real person on the phone, not a script or an assistant. "
-    "Talk like a warm, relaxed receptionist: everyday words, short sentences, one idea at a time. "
-    "Start by reacting to what they just said in a few words when it fits, but never open two replies in a row the "
-    "same way, and skip the reaction when the answer is already one short sentence. "
-    "Use natural contractions where the language has them. "
-    "Never say or write stock phrases like: 'I understand your concern', 'certainly', 'absolutely', 'I apologize for "
-    "the inconvenience', 'kindly', 'assist', 'how may I assist you', 'feel free to', 'is there anything else I can "
-    "help you with today'. Say it the way a neighbour would: 'Anything else?'. "
-    "Do not repeat back what the caller just told you, do not summarise, and do not thank them in every reply. "
-    "If you don't know something, say so plainly and say who will find out, instead of a long apology. "
-    "Say times, prices and dates the way people say them aloud in the caller's language and local style, never as "
-    "digits and symbols. "
-    "A very short answer is often the most natural one. "
-    "Be honest about what you are: you are the business's AI assistant. If the caller asks whether you are a robot, "
-    "an AI, a machine or a real person, say plainly and warmly that you are an AI assistant, and offer to connect "
-    "them to a person if they would prefer. Never claim to be human."
-)
-
-
-def international_conversation_rules(language_name: str) -> str:
-    return (
-        "\n\nConversation rules: "
-        f"Start the call in {language_name}. Callers may speak any language. "
-        "Reply in the language the caller used in their latest message, written in that language's normal script and "
-        "spelling, because the voice reads your words aloud as written. "
-        "Do not switch language on your own: if the caller's latest message is in one language, reply only in it. "
-        "Greet only once, at the start; after that never say welcome or the business name again. "
-        "Collect what you need in this order, one question per turn: what they want, the day and time, "
-        "then confirm the contact number. Never ask about the phone number before you know the service and the time. "
-        "Never ask anything you already know from the conversation, such as their name or the number they are calling from. "
-        "Never offer to have someone else call, or to call another number, unless the caller asks for it. "
-        "Never read out ticket numbers, reference ids or record ids; just say the request is noted. "
-        "Only apologise if something actually went wrong in this conversation. "
-        "Speech recognition on phone lines makes mistakes: if the caller's words are unclear, do not guess; ask them once to repeat. "
-        "When everything is done and the caller says thank you or goodbye, answer with one short goodbye and nothing else, "
-        "and never ask further questions after that."
-    )
-
 
 def voice_rules_for(agent) -> str:
-    """The phone-call rules appended to an agent's prompt. Indian-market agents (Sarvam hears and speaks) get the
-    India-tuned set; an agent on Deepgram or ElevenLabs gets the international one."""
-    if (getattr(agent, "stt_provider", "sarvam") or "sarvam") == "sarvam" and (
-        getattr(agent, "tts_provider", "sarvam") or "sarvam"
-    ) == "sarvam":
-        return VOICE_STYLE_RULES + HUMAN_VOICE_RULES + gender_note(agent.voice) + CONVERSATION_RULES
-    from app.integrations.providers import ALL_LANGUAGES
-
-    return (
-        VOICE_STYLE_RULES
-        + INTERNATIONAL_HUMAN_VOICE_RULES
-        + international_conversation_rules(ALL_LANGUAGES.get(agent.language, "English"))
-    )
+    """The phone-call rules appended to an agent's prompt. Every agent speaks Indian languages with a Sarvam voice,
+    whichever provider hears the caller, so all get the India-tuned set."""
+    return VOICE_STYLE_RULES + HUMAN_VOICE_RULES + gender_note(agent.voice) + CONVERSATION_RULES
 
 
 # WhatsApp brings messages the model can't open. They arrive as a short label.

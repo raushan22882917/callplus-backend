@@ -1,15 +1,16 @@
+"""Call recordings: Exotel reports the recording link with its status callback; we keep it only
+for workspaces that turned recording on, and play it back through the API with the workspace's
+own Exotel key, audit-logged."""
+
 import pytest
 from app.api.v1 import calls as calls_module
-from app.api.v1 import internal as internal_module
+from app.services import exotel
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from tests.test_call_control import (
-    _auth,
-    _internal_headers,
-    _make_in_progress_call,
-    _signup,
-)
+from tests.test_call_control import _auth, _make_in_progress_call, _signup
+
+EXOTEL_URL = "https://recordings.exotel.com/exotelrecordings/acme1/abc123.mp3"
 
 
 async def _setup_call(client, db_session, slug: str, *, recording: bool):
@@ -24,50 +25,29 @@ async def _setup_call(client, db_session, slug: str, *, recording: bool):
     call = await _make_in_progress_call(
         db_session, tenant_slug=slug, agent_id=agent.json()["id"], started_seconds_ago=5
     )
-    call.provider_call_sid = f"CA-{slug}"
+    call.provider_call_sid = f"ex-{slug}"
     await db_session.commit()
     return tokens, call
 
 
-@pytest.fixture
-def recording_calls(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
-    started: list[dict] = []
-
-    async def fake_credentials(db, tenant_id):
-        return None
-
-    monkeypatch.setattr(internal_module, "get_twilio_credentials", fake_credentials)
-    monkeypatch.setattr(
-        internal_module, "start_call_recording", lambda **kwargs: started.append(kwargs)
+async def _report(client: AsyncClient, call, url: str = EXOTEL_URL):
+    path = exotel.status_callback_url(call.id).split("/api/v1", 1)[1]
+    resp = await client.post(
+        f"/api/v1{path}", json={"Status": "completed", "Duration": "30", "RecordingUrl": url}
     )
-    return started
+    assert resp.status_code == 200, resp.text
 
 
-async def test_recording_is_off_by_default(
-    client: AsyncClient, db_session: AsyncSession, recording_calls: list[dict]
+async def test_recording_is_not_kept_when_the_workspace_has_it_off(
+    client: AsyncClient, db_session: AsyncSession
 ) -> None:
     _, call = await _setup_call(client, db_session, "rec-off", recording=False)
-    resp = await client.get(
-        f"/api/v1/internal/calls/{call.id}/config", headers=_internal_headers()
-    )
-    assert resp.status_code == 200
-    assert recording_calls == []
+    await _report(client, call)
+    await db_session.refresh(call)
+    assert call.recording_url is None
 
 
-async def test_recording_starts_when_tenant_opted_in(
-    client: AsyncClient, db_session: AsyncSession, recording_calls: list[dict]
-) -> None:
-    _, call = await _setup_call(client, db_session, "rec-on", recording=True)
-    resp = await client.get(
-        f"/api/v1/internal/calls/{call.id}/config", headers=_internal_headers()
-    )
-    assert resp.status_code == 200
-    assert len(recording_calls) == 1
-    assert recording_calls[0]["call_sid"] == "CA-rec-on"
-    assert recording_calls[0]["status_callback_url"].endswith("/twilio/recording")
-
-
-async def test_recording_webhook_stores_mp3_url_and_playback_is_audited(
+async def test_exotel_recording_is_kept_and_playback_is_audited(
     client: AsyncClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     tokens, call = await _setup_call(client, db_session, "rec-play", recording=True)
@@ -75,12 +55,14 @@ async def test_recording_webhook_stores_mp3_url_and_playback_is_audited(
     no_recording = await client.get(f"/api/v1/calls/{call.id}/recording", headers=_auth(tokens))
     assert no_recording.status_code == 404
 
-    url = "https://api.twilio.com/2010-04-01/Accounts/AC1/Recordings/RE1"
-    hook = await client.post(
-        "/api/v1/webhooks/telephony/twilio/recording",
-        data={"CallSid": "CA-rec-play", "RecordingUrl": url, "RecordingStatus": "completed"},
-    )
-    assert hook.status_code == 200
+    await _report(client, call)
+    await db_session.refresh(call)
+    assert call.recording_url == EXOTEL_URL
+
+    async def creds(db, tenant_id):
+        return {"api_key": "key", "api_token": "token"}
+
+    monkeypatch.setattr(calls_module.exotel, "get_credentials", creds)
 
     class FakeResponse:
         status_code = 200
@@ -92,7 +74,7 @@ async def test_recording_webhook_stores_mp3_url_and_playback_is_audited(
             return self
         async def __aexit__(self, *exc): ...
         async def get(self, requested_url, auth):
-            assert requested_url == f"{url}.mp3"
+            assert requested_url == EXOTEL_URL and auth == ("key", "token")
             return FakeResponse()
 
     monkeypatch.setattr(calls_module.httpx, "AsyncClient", FakeClient)
@@ -105,11 +87,19 @@ async def test_recording_webhook_stores_mp3_url_and_playback_is_audited(
     assert any(e["action"] == "call.recording_accessed" for e in audit.json())
 
 
-async def test_recording_playback_refuses_non_twilio_hosts(
-    client: AsyncClient, db_session: AsyncSession
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://169.254.169.254/latest/meta-data",
+        "https://api.twilio.com/2010-04-01/Accounts/AC1/Recordings/RE1",
+        "https://exotel.com.evil.example/x.mp3",
+    ],
+)
+async def test_playback_refuses_anything_not_hosted_by_exotel(
+    client: AsyncClient, db_session: AsyncSession, url: str
 ) -> None:
     tokens, call = await _setup_call(client, db_session, "rec-ssrf", recording=True)
-    call.recording_url = "http://169.254.169.254/latest/meta-data"
+    call.recording_url = url
     await db_session.commit()
     resp = await client.get(f"/api/v1/calls/{call.id}/recording", headers=_auth(tokens))
-    assert resp.status_code == 502
+    assert resp.status_code == 404

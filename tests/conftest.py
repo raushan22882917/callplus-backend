@@ -6,21 +6,15 @@ os.environ.setdefault(
 
 # Tests must not depend on whatever a developer happens to have configured in
 # their local .env (pydantic-settings reads it as a fallback, but a real
-# process env var wins over it) — e.g. real Twilio credentials there would
-# make _validate_request() actually check signatures against fake test
-# webhook requests. Force every external-provider credential to "unset" for
-# the whole test run regardless of local .env contents.
+# process env var wins over it) — e.g. a real Sarvam key there would make
+# tests call the live API. Force every external-provider credential to
+# "unset" for the whole test run regardless of local .env contents.
 for _key in (
-    "TWILIO_ACCOUNT_SID",
-    "TWILIO_AUTH_TOKEN",
     "SARVAM_API_KEY",
     "EMBEDDINGS_API_URL",
     "EMBEDDINGS_API_KEY",
     "RAZORPAY_KEY_ID",
     "RAZORPAY_KEY_SECRET",
-    "PAYPAL_CLIENT_ID",
-    "PAYPAL_CLIENT_SECRET",
-    "PAYPAL_WEBHOOK_ID",
     "SMTP_HOST",
 ):
     os.environ[_key] = ""
@@ -50,8 +44,8 @@ from packages.database import models  # noqa: F401 — populates Base.metadata
 from packages.database.base import Base
 from packages.database.models import Permission, Role
 from packages.database.rls import apply_rls
-from packages.database.vector_support import ensure_embedding_column
 from packages.database.session import get_engine, get_session, init_engine, session_scope
+from packages.database.vector_support import ensure_embedding_column
 
 
 @pytest.fixture(scope="session")
@@ -90,9 +84,13 @@ def _meta_accepts_details(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _twilio_accepts_details(monkeypatch):
-    """Tests save made-up Twilio details; the live Twilio check has its own tests."""
-    monkeypatch.setattr("app.api.v1.integrations.check_account", lambda *_a, **_k: (True, "ok"))
+def _exotel_accepts_details(monkeypatch):
+    """Tests save made-up Exotel details; the live Exotel check has its own tests."""
+
+    async def ok(**_kw):
+        return None
+
+    monkeypatch.setattr("app.services.exotel.check_credentials", ok)
 
 
 @pytest.fixture(autouse=True)

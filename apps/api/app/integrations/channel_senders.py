@@ -7,16 +7,16 @@ import math
 import uuid
 
 from app.core.config import get_settings
-from app.integrations.credentials import SharedAccountError, get_twilio_credentials, require_own_twilio
 from app.integrations.email_client import send_email
-from app.integrations.twilio_client import TwilioClientError, send_sms
 from app.services import plans
 from sqlalchemy.ext.asyncio import AsyncSession
-from twilio.base.exceptions import TwilioException
 
 
 class ChannelSendError(Exception):
     pass
+
+
+SMS_UNAVAILABLE = "SMS is not available: CallPlus no longer sends text messages."
 
 
 def sms_segments(body: str) -> int:
@@ -33,29 +33,9 @@ async def send_sms_message(
     body: str,
     meter: bool = True,
 ) -> str:
-    """Sends one SMS. `meter` records the segments against the plan before the
-    send; post-call notifications pass False because they record the segments
-    themselves, with the call id attached."""
-    segments = sms_segments(body)
-    event = None
-    try:
-        if meter:
-            event = await plans.reserve_sms(db, tenant_id, segments)
-        else:
-            await plans.ensure_sms_available(db, tenant_id, segments)
-        await require_own_twilio(db, tenant_id)
-        credentials = await get_twilio_credentials(db, tenant_id)
-        sid = send_sms(to=to, from_=from_, body=body, credentials=credentials)
-    except plans.PlanLimitError as exc:
-        raise ChannelSendError(exc.message) from exc
-    except (TwilioClientError, TwilioException, SharedAccountError) as exc:
-        if event is not None:
-            await db.delete(event)
-            await db.flush()
-        raise ChannelSendError(f"SMS not sent: {exc}") from exc
-    if event is not None:
-        await plans.sync_overage_invoice(db, tenant_id)
-    return sid
+    """SMS sending was removed with the old carrier. Every caller gets a clear
+    ChannelSendError instead of a crash, and nothing is metered or charged."""
+    raise ChannelSendError(SMS_UNAVAILABLE)
 
 
 def new_message_id() -> str:

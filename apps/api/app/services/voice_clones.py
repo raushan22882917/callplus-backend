@@ -1,31 +1,24 @@
 """Cloning a voice: the consent a person gives, and who may use which voice.
 
-A clone is made from a short recording the speaker reads aloud after agreeing to a statement. The statement and its
-version are stored with the voice. Voices on CallPlus's own provider account are shared by every workspace there, so a
-workspace may only use premade voices and its own clones on it; otherwise one business could speak in another's voice.
+A clone is made with Sarvam from a short recording the speaker reads aloud after agreeing to a statement. The
+statement and its version are stored with the voice. Voices on CallPlus's own Sarvam account are shared by every
+workspace there, so a workspace may only speak with its own clones (clone_for_voice); otherwise one business could
+speak in another's voice. Rows made with ElevenLabs before it was removed still list and delete.
 """
 
-import logging
-import time
 import uuid
 
-from app.integrations import managed
-from app.integrations.credentials import resolve_key
-from app.integrations.providers import ELEVENLABS
-from app.integrations.speech_providers import SpeechProviderError, elevenlabs_voices
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from packages.database.models import VoiceClone
 
-logger = logging.getLogger(__name__)
-
 CONSENT_VERSION = "2026-11-v1"
 
-PROVIDER_NAMES = {"elevenlabs": "ElevenLabs", "sarvam": "Sarvam AI"}
+PROVIDER_NAMES = {"sarvam": "Sarvam AI"}
 
 
-def consent_text(provider: str = "elevenlabs") -> str:
+def consent_text(provider: str = "sarvam") -> str:
     """What the speaker agrees to. It names the company that receives the recording, so it differs by provider."""
     return (
         "I confirm that this is my own voice, or that the person whose voice it is has given me their written permission "
@@ -35,7 +28,7 @@ def consent_text(provider: str = "elevenlabs") -> str:
     )
 
 
-CONSENT_TEXT = consent_text("elevenlabs")  # kept for callers that want the default wording
+CONSENT_TEXT = consent_text("sarvam")  # kept for callers that want the default wording
 
 # About half a minute when read aloud at a normal pace, with a range of sounds, which makes a better clone than
 # free-form speech. The speaker reads it right after agreeing to the statement above.
@@ -52,42 +45,6 @@ MAX_SECONDS = 600
 MAX_BYTES = 25 * 1024 * 1024
 MIN_BYTES = 20 * 1024
 AUDIO_EXTENSIONS = {".wav", ".mp3", ".m4a", ".ogg", ".flac", ".webm", ".aac", ".opus"}
-
-_premade_cache: tuple[float, set[str]] | None = None
-_PREMADE_TTL = 600.0
-
-
-async def _premade_ids(api_key: str) -> set[str]:
-    """Ids of ElevenLabs' own library voices, which any workspace may use. Cached for a few minutes."""
-    global _premade_cache
-    now = time.monotonic()
-    if _premade_cache and now - _premade_cache[0] < _PREMADE_TTL:
-        return _premade_cache[1]
-    voices = await elevenlabs_voices(api_key)
-    ids = {v["voice_id"] for v in voices if (v.get("category") or "") == "premade"}
-    _premade_cache = (now, ids)
-    return ids
-
-
-async def voice_allowed(db: AsyncSession, tenant_id: uuid.UUID, voice_id: str) -> bool:
-    """May this workspace speak with this ElevenLabs voice id?
-
-    On its own ElevenLabs account, any voice it can name is its own. On CallPlus's account only premade voices and
-    the workspace's own clones are allowed. If CallPlus's library cannot be read, the answer is no."""
-    _key, source = await resolve_key(db, tenant_id, ELEVENLABS)
-    if source != "managed":
-        return True
-    mine = await db.execute(
-        select(VoiceClone.id).where(VoiceClone.tenant_id == tenant_id, VoiceClone.provider_voice_id == voice_id)
-    )
-    if mine.first() is not None:
-        return True
-    try:
-        return voice_id in await _premade_ids(managed.platform_key(ELEVENLABS))
-    except SpeechProviderError:
-        logger.warning("could not read CallPlus's ElevenLabs library to check voice %s", voice_id)
-        return False
-
 
 async def clone_for_voice(db: AsyncSession, tenant_id: uuid.UUID, provider: str, voice_id: str | None) -> VoiceClone | None:
     """The workspace's own clone that has this voice id, if any."""

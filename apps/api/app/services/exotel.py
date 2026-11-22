@@ -1,6 +1,6 @@
-"""Exotel, an Indian phone carrier, as a second way for a workspace to take and make calls.
+"""Exotel, the Indian phone carrier every workspace takes and makes calls through.
 
-A workspace saves its own Exotel API key and token (like its own Twilio account). We give it a
+A workspace saves its own Exotel API key and token. We give it a
 private stream address to put in its Exotel flow; when a call arrives, Exotel streams the audio
 to our realtime gateway, which asks `accept_call` below who owns it. The address's secret is what
 ties a call to a workspace; it is stored only as a hash, so it can be shown once and replaced.
@@ -16,6 +16,7 @@ import json
 import re
 import secrets
 import uuid
+from urllib.parse import urlparse
 
 import httpx
 from app.core.config import get_settings
@@ -63,6 +64,12 @@ def to_exotel_local(e164: str) -> str:
     if e164.startswith("+91") and len(e164) == 13:
         return "0" + e164[3:]
     return e164
+
+
+def is_recording_url(url: str | None) -> bool:
+    """Whether a stored recording link points at Exotel (the only carrier we fetch recordings from)."""
+    host = (urlparse(url or "").hostname or "").lower()
+    return host == "exotel.com" or host.endswith((".exotel.com", ".exotel.in"))
 
 
 def new_stream_key() -> str:
@@ -251,7 +258,7 @@ async def set_outbound_app_id(db: AsyncSession, tenant_id: uuid.UUID, app_id: st
 
 
 async def is_exotel_number(db: AsyncSession, tenant_id: uuid.UUID, e164: str | None) -> bool:
-    """Calls placed from one of the workspace's Exotel numbers go out through Exotel, not Twilio."""
+    """Whether this is one of the workspace's own Exotel numbers."""
     if not e164:
         return False
     result = await db.execute(
@@ -347,6 +354,11 @@ async def place_outbound_call(db: AsyncSession, call: Call) -> str:
         raise ExotelError(
             "Connect your Exotel account under Integrations to call from this number."
         )
+    if not await is_exotel_number(db, call.tenant_id, call.from_number):
+        raise ExotelError(
+            "Calls go out through Exotel. Add the ExoPhone you bought in Exotel under Phone "
+            "Numbers and call from it."
+        )
     app_id = creds.get("outbound_app_id")
     if not app_id:
         raise ExotelError(
@@ -375,3 +387,4 @@ async def place_outbound_call(db: AsyncSession, call: Call) -> str:
         return response.json()["Call"]["Sid"]
     except (ValueError, KeyError, TypeError) as exc:
         raise ExotelError("Exotel accepted the call but did not say which call it was.") from exc
+

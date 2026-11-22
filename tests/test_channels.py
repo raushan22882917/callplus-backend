@@ -5,7 +5,6 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from app.api.v1.channels import router as channels_router
 from app.integrations.channel_payloads import (
-    build_voicemail_twiml,
     chunk_text,
     parse_email_payload,
     strip_quoted_reply,
@@ -15,7 +14,6 @@ from app.services.channels import evaluate_form_spam
 from httpx import AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from twilio.request_validator import RequestValidator
 
 from packages.database.models import (
     Call,
@@ -29,7 +27,8 @@ from packages.database.models import (
     MessageSender,
     Ticket,
 )
-from packages.database.models.channels import MissedCall, Voicemail
+from packages.database.models.channels import MissedCall
+from packages.database.session import session_scope
 
 # The lead adds `channels.router` to api_router; until then mount it here.
 if not any(getattr(r, "path", "") == "/api/v1/channels/inbox" for r in app.routes):
@@ -128,15 +127,6 @@ def test_chunk_text_splits_on_words() -> None:
     assert all(len(p) <= 120 for p in parts) and " ".join(parts).split() == ("word " * 100).split()
 
 
-def test_twilio_signature_validation_roundtrip() -> None:
-    from app.integrations.twilio_client import validate_twilio_signature
-
-    url, params = "https://api.test/api/v1/channels/sms/webhook", {"From": "+1555", "Body": "hi"}
-    signature = RequestValidator("tok").compute_signature(url, params)
-    assert validate_twilio_signature(url=url, params=params, signature=signature, auth_token="tok")
-    assert not validate_twilio_signature(url=url, params=params, signature="bad", auth_token="tok")
-
-
 def test_form_spam_guard() -> None:
     ok = {"name": "A", "email": "a@b.co", "message": "Please call me about pricing"}
     assert evaluate_form_spam(ok) is None
@@ -145,67 +135,6 @@ def test_form_spam_guard() -> None:
     assert evaluate_form_spam({**ok, "message": "x"}) == "message too short"
     assert evaluate_form_spam({**ok, "message": "http://a.co http://b.co http://c.co"}) == "too many links"
     assert evaluate_form_spam({**ok, "name": "n" * 500}) == "name too long"
-
-
-def test_voicemail_twiml_records_and_transcribes() -> None:
-    twiml = build_voicemail_twiml(
-        greeting="Leave a message", recording_callback_url="https://x/rec", transcribe_callback_url="https://x/tr"
-    )
-    assert "<Record" in twiml and 'transcribe="true"' in twiml and "https://x/tr" in twiml
-
-
-# ------------------------------------------------------------------ SMS
-
-
-async def test_sms_webhook_runs_ai_and_sends_reply(
-    client: AsyncClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch, fake_ai: list[str]
-) -> None:
-    auth = await _signup(client, slug="sms-co")
-    agent_id = await _agent(client, auth)
-    await client.post("/api/v1/phone-numbers", headers=auth, json={"e164_number": "+15550001111"})
-    await _enable(client, auth, "sms", ai_agent_id=agent_id)
-
-    sent = []
-
-    async def fake_send(db, tenant_id, *, to, from_, body):
-        sent.append((to, from_, body))
-        return "SM123"
-
-    monkeypatch.setattr("app.services.channels.send_sms_message", fake_send)
-    form = {"To": "+15550001111", "From": "+15552223333", "Body": "Hi there", "MessageSid": "SMabc"}
-    assert (await client.post("/api/v1/channels/sms/webhook", data=form)).status_code == 200
-    assert sent == [("+15552223333", "+15550001111", "AI says hi")]
-    # Twilio retry of the same MessageSid is ignored.
-    await client.post("/api/v1/channels/sms/webhook", data=form)
-    assert len(sent) == 1 and fake_ai == ["Hi there"]
-
-    inbox = (await client.get("/api/v1/channels/inbox?channel=sms", headers=auth)).json()
-    assert len(inbox) == 1 and inbox[0]["channel"] == "sms"
-    assert inbox[0]["last_message"]["text"] == "AI says hi"
-    assert inbox[0]["customer"]["phone"] == "+15552223333"
-
-
-async def test_sms_webhook_rejects_bad_signature(
-    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    auth = await _signup(client, slug="sms-sig")
-    await client.post("/api/v1/phone-numbers", headers=auth, json={"e164_number": "+15550002222"})
-
-    async def token(db, tenant_id):
-        return "tok"
-
-    monkeypatch.setattr("app.api.v1.channels._resolve_auth_token", token)
-    form = {"To": "+15550002222", "From": "+15552223333", "Body": "hi"}
-    assert (await client.post("/api/v1/channels/sms/webhook", data=form)).status_code == 403
-    from app.core.config import get_settings
-
-    url = f"{get_settings().public_base_url}/api/v1/channels/sms/webhook"
-    signature = RequestValidator("tok").compute_signature(url, form)
-    ok = await client.post("/api/v1/channels/sms/webhook", data=form, headers={"X-Twilio-Signature": signature})
-    assert ok.status_code == 200
-
-
-# ------------------------------------------------------------------ email
 
 
 async def test_email_webhook_threads_by_message_id(
@@ -391,60 +320,67 @@ async def test_inbox_merges_channels_unread_and_reply_routing(
     assert (await client.get("/api/v1/channels/inbox?unread_only=true", headers=auth)).json() == []
     assert (await client.get(f"/api/v1/channels/conversations/{other_tenant.id}", headers=auth)).status_code == 404
 
-    # Reply routes to the conversation's own channel.
-    sent = []
-
-    async def fake_send(db, tenant_id, *, to, from_, body):
-        sent.append((to, from_, body))
-        return "SMx"
-
-    monkeypatch.setattr("app.services.channels.send_sms_message", fake_send)
+    # Old SMS threads still list, but SMS can no longer be sent: the reply says so instead of crashing.
     from packages.database.models.channels import ChannelThread
 
     db_session.add(ChannelThread(tenant_id=tenant.id, conversation_id=sms.id, channel="sms", external_id="k", contact_address="+15550001234", via_address="+15559990000"))
     await db_session.commit()
     resp = await client.post(f"/api/v1/channels/conversations/{sms.id}/reply", headers=auth, json={"text": "On it"})
-    assert resp.status_code == 201 and sent == [("+15550001234", "+15559990000", "On it")]
+    assert resp.status_code == 502 and "SMS is not available" in resp.json()["detail"]
     voice_reply = await client.post(f"/api/v1/channels/conversations/{voice_conv.id}/reply", headers=auth, json={"text": "x"})
     assert voice_reply.status_code == 502
     thread = (await client.get(f"/api/v1/channels/conversations/{voice_conv.id}", headers=auth)).json()
     assert thread["can_reply"] is False
 
 
-# ------------------------------------------------------------------ missed calls + voicemail
+# ------------------------------------------------------------------ missed calls
 
 
-async def test_missed_call_voicemail_flow(
+async def _exotel_inbound(client: AsyncClient, auth: dict, agent_id: str, sid: str, caller: str) -> str:
+    """An inbound call Exotel streamed to us; returns the call id."""
+    from app.core.config import get_settings
+
+    setup = await client.post(
+        "/api/v1/integrations/exotel",
+        headers=auth,
+        json={"account_sid": "acme1", "api_key": "k", "api_token": "t", "subdomain": "api.exotel.com"},
+    )
+    key = setup.json()["stream_url"].split("k=")[1]
+    await client.post("/api/v1/phone-numbers", headers=auth, json={"e164_number": "+918056660000", "ai_agent_id": agent_id})
+    started = await client.post(
+        "/api/v1/internal/exotel/start",
+        headers={"X-Internal-Token": get_settings().internal_service_token},
+        json={"stream_key": key, "call_sid": sid, "from": caller, "to": "+918056660000"},
+    )
+    assert started.status_code == 200, started.text
+    return started.json()["call_id"]
+
+
+async def _exotel_status(client: AsyncClient, call_id: str, status: str) -> None:
+    from app.services import exotel
+
+    path = exotel.status_callback_url(uuid.UUID(call_id)).split("/api/v1", 1)[1]
+    resp = await client.post(f"/api/v1{path}", json={"Status": status})
+    assert resp.status_code == 200, resp.text
+
+
+async def test_unanswered_inbound_call_status_creates_missed_call_and_callback_goes_out(
     client: AsyncClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    auth = await _signup(client, slug="vm-co")
-    await client.post("/api/v1/phone-numbers", headers=auth, json={"e164_number": "+15557770000"})  # no agent
-    voice_form = {"To": "+15557770000", "From": "+15558881111", "CallSid": "CAvm1"}
+    auth = await _signup(client, slug="missed-co")
+    agent_id = await _agent(client, auth)
+    call_id = await _exotel_inbound(client, auth, agent_id, "ex-miss", "+919811110000")
+    async with session_scope() as db:
+        call = await db.get(Call, uuid.UUID(call_id))
+        call.status = CallStatus.RINGING  # never reached the agent
+        await db.commit()
+    await _exotel_status(client, call_id, "no-answer")
+    rows = (await db_session.execute(select(MissedCall))).scalars().all()
+    assert len(rows) == 1 and rows[0].reason == "no-answer" and rows[0].from_number == "+919811110000"
+    listed = (await client.get("/api/v1/channels/missed-calls", headers=auth)).json()
+    assert len(listed) == 1 and "voicemail" not in listed[0]
 
-    # Voicemail off: caller is rejected.
-    assert "<Reject" in (await client.post("/api/v1/webhooks/telephony/twilio/voice", data=voice_form)).text
-    await _enable(client, auth, "voicemail", config={"greeting": "Leave it"})
-    twiml = (await client.post("/api/v1/webhooks/telephony/twilio/voice", data=voice_form)).text
-    assert "<Record" in twiml and "Leave it" in twiml
-
-    rec = {"CallSid": "CAvm1", "RecordingSid": "RE1", "RecordingUrl": "https://api.twilio.com/rec/RE1", "RecordingStatus": "completed", "RecordingDuration": "12"}
-    assert (await client.post("/api/v1/channels/voicemail/recording", data=rec)).status_code == 200
-    tr = {"CallSid": "CAvm1", "RecordingSid": "RE1", "TranscriptionStatus": "completed", "TranscriptionText": "Please call me back"}
-    assert (await client.post("/api/v1/channels/voicemail/transcription", data=tr)).status_code == 200
-    # Replayed callback does not duplicate.
-    await client.post("/api/v1/channels/voicemail/recording", data=rec)
-
-    voicemails = (await client.get("/api/v1/channels/voicemails", headers=auth)).json()
-    assert len(voicemails) == 1
-    vm = voicemails[0]
-    assert vm["transcription"] == "Please call me back" and vm["duration_seconds"] == 12
-    assert vm["recording_url"].endswith("RE1.mp3") and vm["transcription_status"] == "completed"
-    assert (await db_session.execute(select(Voicemail))).scalars().all()[0].provider_recording_sid == "RE1"
-
-    missed = (await client.get("/api/v1/channels/missed-calls?handled=false", headers=auth)).json()
-    assert len(missed) == 1 and missed[0]["reason"] == "voicemail" and missed[0]["voicemail"]["id"] == vm["id"]
-
-    # Callback places an AI call and marks the missed call handled.
+    # Callback places an AI call (through Exotel) and marks the missed call handled.
     placed = {}
 
     async def fake_place(db, tenant_id, *, to_number, ai_agent_id=None, from_number=None):
@@ -454,68 +390,40 @@ async def test_missed_call_voicemail_flow(
         await db.commit()
         return call
 
-    monkeypatch.setattr("app.services.channels_voice.place_ai_outbound_call", fake_place)
-    cb = await client.post(f"/api/v1/channels/missed-calls/{missed[0]['id']}/callback", headers=auth, json={"mode": "ai"})
+    monkeypatch.setattr("app.api.v1.channels.place_ai_outbound_call", fake_place)
+    cb = await client.post(f"/api/v1/channels/missed-calls/{listed[0]['id']}/callback", headers=auth, json={"mode": "ai"})
     assert cb.status_code == 200, cb.text
-    assert placed["to"] == "+15558881111"
-    assert (await client.get("/api/v1/channels/missed-calls?handled=true", headers=auth)).json()[0]["callback_call_id"] == cb.json()["call_id"]
-
-    class FakeResp:
-        status_code = 200
-        content = b"ID3audio"
-
-    class FakeHttp:
-        def __init__(self, **kwargs): ...
-        async def __aenter__(self): return self
-        async def __aexit__(self, *a): return False
-        async def get(self, url, auth=None):
-            assert url.endswith("RE1.mp3") and auth is not None
-            return FakeResp()
-
-    monkeypatch.setattr("app.api.v1.channels.httpx.AsyncClient", FakeHttp)
-    audio = await client.get(f"/api/v1/channels/voicemails/{vm['id']}/recording", headers=auth)
-    assert audio.status_code == 200 and audio.content == b"ID3audio"
-
-    vm_toggle = await client.post(f"/api/v1/channels/voicemails/{vm['id']}/handled", headers=auth, json={"handled": True})
-    assert vm_toggle.json()["handled"] is True
+    assert placed["to"] == "+919811110000"
+    handled = (await client.get("/api/v1/channels/missed-calls?handled=true", headers=auth)).json()
+    assert handled[0]["callback_call_id"] == cb.json()["call_id"]
+    toggled = await client.post(f"/api/v1/channels/missed-calls/{listed[0]['id']}/handled", headers=auth, json={"handled": False})
+    assert toggled.json()["handled"] is False
 
 
-async def test_unanswered_inbound_call_status_creates_missed_call(
-    client: AsyncClient, db_session: AsyncSession
-) -> None:
-    auth = await _signup(client, slug="missed-co")
+async def test_a_completed_call_is_not_a_missed_call(client: AsyncClient, db_session: AsyncSession) -> None:
+    auth = await _signup(client, slug="answered-co")
     agent_id = await _agent(client, auth)
-    await client.post("/api/v1/phone-numbers", headers=auth, json={"e164_number": "+15556660000", "ai_agent_id": agent_id})
-    await client.post("/api/v1/webhooks/telephony/twilio/voice", data={"To": "+15556660000", "From": "+15551110000", "CallSid": "CAmiss"})
-    resp = await client.post("/api/v1/webhooks/telephony/twilio/status", data={"CallSid": "CAmiss", "CallStatus": "no-answer"})
-    assert resp.status_code == 200
-    rows = (await db_session.execute(select(MissedCall))).scalars().all()
-    assert len(rows) == 1 and rows[0].reason == "no-answer" and rows[0].from_number == "+15551110000"
-    # A completed call is not a missed call.
-    await client.post("/api/v1/webhooks/telephony/twilio/voice", data={"To": "+15556660000", "From": "+15552220000", "CallSid": "CAok"})
-    await client.post("/api/v1/webhooks/telephony/twilio/status", data={"CallSid": "CAok", "CallStatus": "completed", "Duration": "30"})
-    assert len((await db_session.execute(select(MissedCall))).scalars().all()) == 1
-    listed = (await client.get("/api/v1/channels/missed-calls", headers=auth)).json()
-    assert len(listed) == 1
-    handled = await client.post(f"/api/v1/channels/missed-calls/{listed[0]['id']}/handled", headers=auth, json={"handled": True})
-    assert handled.json()["handled"] is True and handled.json()["handled_at"]
+    call_id = await _exotel_inbound(client, auth, agent_id, "ex-ok", "+919822220000")
+    await _exotel_status(client, call_id, "completed")
+    assert (await db_session.execute(select(MissedCall))).scalars().all() == []
 
 
-async def test_click_to_call_modes(client: AsyncClient, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_click_to_call_is_ai_only(client: AsyncClient) -> None:
     auth = await _signup(client, slug="ctc-co")
-    bad = await client.post("/api/v1/channels/click-to-call", headers=auth, json={"to_number": "+15551234567", "mode": "bridge"})
-    assert bad.status_code == 422 and "agent_phone" in bad.json()["detail"]
+    bad = await client.post("/api/v1/channels/click-to-call", headers=auth, json={"to_number": "+919812345678", "mode": "bridge"})
+    assert bad.status_code == 422
     assert (await client.post("/api/v1/channels/click-to-call", headers=auth, json={"to_number": "12345"})).status_code == 422
     # AI mode without a configured phone number surfaces the outbound service's error.
-    ai = await client.post("/api/v1/channels/click-to-call", headers=auth, json={"to_number": "+15551234567", "mode": "ai"})
+    ai = await client.post("/api/v1/channels/click-to-call", headers=auth, json={"to_number": "+919812345678", "mode": "ai"})
     assert ai.status_code == 422 and "phone number" in ai.json()["detail"]
 
 
 async def test_settings_list_hides_secrets_and_validates_keys(client: AsyncClient) -> None:
     auth = await _signup(client, slug="set-co")
     listing = (await client.get("/api/v1/channels/settings", headers=auth)).json()
-    assert [c["channel"] for c in listing] == ["sms", "email", "web_chat", "web_form", "voicemail"]
-    assert next(c for c in listing if c["channel"] == "sms")["webhook_url"].endswith("/api/v1/channels/sms/webhook")
+    assert [c["channel"] for c in listing] == ["sms", "email", "web_chat", "web_form"]
+    assert next(c for c in listing if c["channel"] == "sms")["webhook_url"] is None
+    assert (await client.put("/api/v1/channels/settings/voicemail", headers=auth, json={})).status_code == 404
     bad = await client.put("/api/v1/channels/settings/sms", headers=auth, json={"config": {"nope": 1}})
     assert bad.status_code == 422
     bad = await client.put("/api/v1/channels/settings/sms", headers=auth, json={"ai_agent_id": str(uuid.uuid4())})

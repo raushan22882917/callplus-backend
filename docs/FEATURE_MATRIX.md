@@ -7,13 +7,13 @@ Legend: YES built, PARTIAL exists with limits, NO not built.
 
 | Area | Feature | Status |
 |---|---|---|
-| Voice | Inbound + outbound AI calls (Twilio, Sarvam STT/TTS/LLM) | YES |
+| Voice | Inbound + outbound AI calls (Exotel, Sarvam STT/TTS/LLM; Twilio was removed) | YES |
 | Voice | Barge-in / interruption handling (Go gateway) | YES |
 | Voice | Multilingual (Indian languages via Sarvam) | YES |
 | Voice | Call recording, transcripts, summaries, sentiment, intent, outcome | YES |
 | Voice | Human warm transfer, IVR, queues, ring groups, park, voicemail | YES |
 | Voice | SIP trunking | PARTIAL (schema/config present) |
-| Voice | Answering-machine detection on outbound (per-agent, hang up or leave voicemail) | YES (unit-tested; not yet run against live Twilio) |
+| Voice | Answering-machine detection on outbound | REMOVED (it needed the old carrier) |
 | Voice | Streaming LLM -> TTS, persistent TTS WebSocket (first word ~0.5s vs ~1.4s) | YES (unit-tested and measured against Sarvam; not yet run on a live phone call) |
 | Voice | Voice cloning / custom voice upload | NO (provider voice selection only) |
 | Campaigns | Batch outbound voice + WhatsApp campaigns, throttling, retries | YES |
@@ -24,7 +24,7 @@ Legend: YES built, PARTIAL exists with limits, NO not built.
 | Agent | Semantic/vector search, PDF/DOCX ingestion | NO |
 | Ops | Tickets, SLA, appointments, follow-ups, promises-to-pay, CRM sync | YES |
 | Ops | QA scoring, analytics, forecasting | YES |
-| Ops | CSAT surveys after calls and resolved tickets (WhatsApp/SMS, 1-5 reply, low-score ticket, reporting) | YES (unit/integration-tested; not yet sent through live WhatsApp/Twilio) |
+| Ops | CSAT surveys after calls and resolved tickets (WhatsApp/SMS, 1-5 reply, low-score ticket, reporting) | YES (unit/integration-tested; not yet sent through live WhatsApp; SMS sending is no longer available) |
 | Ops | Live supervisor monitor / whisper | PARTIAL (permissions only; not verified end to end) |
 | Platform | Multi-tenant, RBAC + custom roles, SSO (OIDC), TOTP 2FA, audit log | YES |
 | Platform | PII masking, retention policy, API keys with scopes, rate limits, IP allowlist | YES |

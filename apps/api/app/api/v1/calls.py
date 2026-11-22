@@ -1,6 +1,5 @@
 import uuid
 from datetime import UTC, datetime
-from urllib.parse import urlparse
 
 import httpx
 from app.core.audit import log_audit_event
@@ -8,8 +7,6 @@ from app.core.config import get_settings
 from app.core.deps import RequestContext, get_db, require_permission
 from app.core.permissions import Permissions
 from app.core.repository import TenantScopedRepository
-from app.integrations.credentials import SharedAccountError, get_twilio_credentials, require_own_twilio
-from app.integrations.twilio_client import TwilioClientError, place_outbound_call
 from app.schemas.call import CallCreate, CallRead
 from app.schemas.conversation import MessageRead
 from app.services import exotel
@@ -18,14 +15,12 @@ from app.services.call_finalize import emit_call_webhooks
 from app.services.cost_controls import SpendGuardError, guard_outbound
 from app.services.customer_lookup import find_or_create_customer_by_phone
 from app.services.platform_masking import masked_calls, masked_messages
-from app.services.voicemail_detection import amd_callback_for_agent
 from app.services.webhooks import enqueue_webhook_event
 from app.workflows.dispatch import enqueue_workflow_trigger
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, status
 from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
-from twilio.base.exceptions import TwilioException
 
 from packages.database.models import (
     AIAgent,
@@ -160,7 +155,7 @@ async def create_call(
             raise
 
     if is_test_call:
-        # ak_test_ keys never reach Twilio, so they can't ring a phone or cost
+        # ak_test_ keys never reach the carrier, so they can't ring a phone or cost
         # money. The call still runs a full lifecycle (both directions) and
         # fires the same webhooks as a real one, so integrations can be built
         # and verified without dialling. Tenant workflows are NOT triggered.
@@ -176,26 +171,9 @@ async def create_call(
             raise HTTPException(
                 exc.http_status, {"code": exc.code, "message": exc.message}
             ) from exc
-        settings = get_settings()
-        voice_webhook_url = (
-            f"{settings.public_base_url}/api/v1/webhooks/telephony/twilio/voice?call_id={call.id}"
-        )
-        status_callback_url = f"{settings.public_base_url}/api/v1/webhooks/telephony/twilio/status"
         try:
-            if await exotel.is_exotel_number(db, ctx.tenant_id, payload.from_number):
-                call_sid = await exotel.place_outbound_call(db, call)
-            else:
-                await require_own_twilio(db, ctx.tenant_id)
-                credentials = await get_twilio_credentials(db, ctx.tenant_id)
-                call_sid = place_outbound_call(
-                    to=payload.to_number,
-                    from_=payload.from_number,
-                    voice_webhook_url=voice_webhook_url,
-                    status_callback_url=status_callback_url,
-                    credentials=credentials,
-                    amd_callback_url=await amd_callback_for_agent(db, call.ai_agent_id),
-                )
-        except (TwilioClientError, TwilioException, exotel.ExotelError, SharedAccountError) as exc:
+            call_sid = await exotel.place_outbound_call(db, call)
+        except exotel.ExotelError as exc:
             await db.rollback()
             raise HTTPException(status.HTTP_424_FAILED_DEPENDENCY, str(exc)) from exc
         call.provider_call_sid = call_sid
@@ -309,20 +287,21 @@ async def get_call_recording(
     ctx: RequestContext = Depends(require_permission(Permissions.CALLS_READ)),
     db: AsyncSession = Depends(get_db),
 ) -> Response:
-    """Streams the call's recording through the API: Twilio recording URLs
+    """Streams the call's recording through the API: carrier recording URLs
     need the account's credentials, which a browser doesn't (and must not)
     have. Every access is audit-logged."""
     call = await CallRepository(db, ctx.tenant_id).get(call_id)
     if not call.recording_url:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No recording for this call")
-    if urlparse(call.recording_url).hostname != "api.twilio.com":
-        raise HTTPException(status.HTTP_502_BAD_GATEWAY, "Unsupported recording location")
-
-    credentials = await get_twilio_credentials(db, ctx.tenant_id)
-    async with httpx.AsyncClient(timeout=30, follow_redirects=True) as http:
-        upstream = await http.get(
-            call.recording_url, auth=(credentials.account_sid, credentials.auth_token)
+    if not exotel.is_recording_url(call.recording_url):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "This recording is no longer available")
+    creds = await exotel.get_credentials(db, ctx.tenant_id)
+    if creds is None:
+        raise HTTPException(
+            status.HTTP_424_FAILED_DEPENDENCY, "Connect Exotel under Integrations to play recordings"
         )
+    async with httpx.AsyncClient(timeout=30, follow_redirects=True) as http:
+        upstream = await http.get(call.recording_url, auth=(creds["api_key"], creds["api_token"]))
     if upstream.status_code != 200:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, "Recording is not available yet")
 

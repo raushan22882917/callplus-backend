@@ -400,8 +400,8 @@ async def billable_minutes_used(db: AsyncSession, tenant_id: uuid.UUID, period: 
 async def billable_minutes_between(db: AsyncSession, tenant_id: uuid.UUID, start: datetime, end: datetime) -> int:
     """The same count for any window (a channel pack's own 30 days)."""
     when = func.coalesce(Call.started_at, Call.created_at)
-    # A call on a number we pay Twilio for costs us even when a person, not the
-    # AI, talks. The AI's own calls count whether or not the number is ours.
+    # A call on a number the platform once bought (platform_owned) costs us even when a
+    # person, not the AI, talks. The AI's own calls count whether or not the number is ours.
     ours = select(PhoneNumber.e164_number).where(
         PhoneNumber.tenant_id == tenant_id, PhoneNumber.platform_owned.is_(True)
     )
@@ -455,7 +455,6 @@ UPGRADE_HINT = "Upgrade your plan under Billing to raise this limit."
 # Said to a caller when the business cannot take the call. The caller is the
 # business's customer and should not hear about plans or verification.
 CALLER_UNAVAILABLE = "Sorry, we can't take your call right now. Please try again later."
-RING_LEG_METRIC = "ring_legs"
 
 # A call still "in flight" after this long is a stuck row, not a live call.
 _IN_FLIGHT = timedelta(minutes=45)
@@ -865,56 +864,6 @@ async def release_whatsapp_claim(event_id: uuid.UUID) -> None:
             await db.commit()
 
 
-async def ensure_platform_number_purchase(db: AsyncSession, tenant_id: uuid.UUID) -> None:
-    """The Free plan may register a number the tenant already pays for.
-    It may not buy one on the platform's Twilio account."""
-    tenant = await _lock_tenant(db, tenant_id)
-    if tenant is None:
-        return
-    await ensure_owner_verified(db, tenant)
-    tier = effective(tenant)
-    if tier.code != "free":
-        return
-    raise PlanLimitError(
-        "plan_platform_number",
-        "The Free plan cannot buy a phone number on the platform account. "
-        "Connect your own Twilio account, or upgrade. "
-        + UPGRADE_HINT,
-        tier=tier.code,
-    )
-
-
-async def claim_ring_leg(db: AsyncSession, tenant_id: uuid.UUID) -> bool:
-    """Reserves one outbound carrier leg (queue or ring group).
-
-    Returns False when today's allowance is used up. Raises when the owner
-    still has to verify their email. Paid plans with no daily cap always
-    succeed; the row is still written so the volume is visible.
-    """
-    tenant = await _lock_tenant(db, tenant_id)
-    if tenant is None:
-        return False
-    await ensure_owner_verified(db, tenant)
-    tier = effective(tenant)
-    if tier.daily_outbound_calls is not None:
-        start = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
-        end = start + timedelta(days=1)
-        used = await _usage_quantity(db, tenant_id, RING_LEG_METRIC, start, end)
-        if used >= tier.daily_outbound_calls:
-            return False
-    db.add(
-        UsageEvent(
-            tenant_id=tenant_id,
-            metric=RING_LEG_METRIC,
-            quantity=1,
-            occurred_at=datetime.now(UTC),
-            extra={"kind": "ring"},
-        )
-    )
-    await db.flush()
-    return True
-
-
 async def ensure_can_create(db: AsyncSession, tenant_id: uuid.UUID, resource: str) -> None:
     """Refuses creating one more `resource` when the plan's count is reached."""
     tenant = await _lock_tenant(db, tenant_id)
@@ -1192,14 +1141,12 @@ __all__ = [
     "billable_minutes_between",
     "effective",
     "effective_max_call_seconds",
-    "claim_ring_leg",
     "ensure_can_create",
     "ensure_feature",
     "ensure_inbound_allowed",
     "ensure_minutes_available",
     "ensure_outbound_allowed",
     "ensure_owner_verified",
-    "ensure_platform_number_purchase",
     "claim_whatsapp_send",
     "ensure_email_available",
     "ensure_sms_available",

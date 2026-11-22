@@ -359,43 +359,6 @@ async def _ping_celery() -> dict[str, Any]:
         return {"ok": False, "workers": [], "error": exc.__class__.__name__}
 
 
-@router.post("/numbers/sync-webhooks")
-async def sync_number_webhooks_endpoint(
-    apply: bool = Query(default=False, description="False only reports what would change"),
-    tenant_id: uuid.UUID | None = None,
-    ctx: RequestContext = Depends(require_super_admin),
-    db: AsyncSession = Depends(get_db),
-) -> dict[str, Any]:
-    """Points every client's Twilio numbers at this platform's current address (PUBLIC_BASE_URL).
-    Run it after the platform moves; by default it only reports. Webhooks that are not ours are untouched."""
-    from app.services import number_webhooks
-
-    report = await number_webhooks.sync_number_webhooks(db, tenant_id=tenant_id, apply=apply)
-    if apply:
-        await log_audit_event(
-            db,
-            tenant_id=None,
-            actor_user_id=ctx.user_id,
-            action="platform.number_webhooks_synced",
-            resource_type="platform",
-            resource_id=None,
-            extra={
-                "updated": sum(1 for r in report if r["status"] == "updated"),
-                "numbers": len(report),
-            },
-        )
-        await db.commit()
-    counts: dict[str, int] = {}
-    for row in report:
-        counts[row["status"]] = counts.get(row["status"], 0) + 1
-    return {
-        "applied": apply,
-        "target": get_settings().public_base_url,
-        "counts": counts,
-        "numbers": report,
-    }
-
-
 @router.get("/health", response_model=AdminHealth)
 async def system_health(
     request: Request,
@@ -427,13 +390,6 @@ def _setup_items() -> list[dict[str, Any]]:
             bool(s.email_api_key or s.smtp_host),
         ),
         item(
-            "twilio",
-            "Twilio (platform account)",
-            "SMS and phone calls through the platform account",
-            ["TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN"],
-            bool(s.twilio_account_sid and s.twilio_auth_token),
-        ),
-        item(
             "sarvam",
             "Sarvam AI",
             "Voice, speech and replies for every workspace",
@@ -442,12 +398,12 @@ def _setup_items() -> list[dict[str, Any]]:
         ),
         item(
             "managed_providers",
-            "CallPlus-provided voice and AI (optional)",
-            "Lets workspaces use the platform's Deepgram, ElevenLabs and language-model accounts. "
+            "CallPlus-provided hearing and AI (optional)",
+            "Lets workspaces use the platform's Deepgram and language-model accounts. "
             "Sarvam is already offered from SARVAM_API_KEY and does not need to be listed.",
             [
-                "MANAGED_PROVIDERS (deepgram, elevenlabs, llm)",
-                "DEEPGRAM_API_KEY, ELEVENLABS_API_KEY, MANAGED_LLM_API_KEY/URL/MODEL as needed",
+                "MANAGED_PROVIDERS (deepgram, llm)",
+                "DEEPGRAM_API_KEY, MANAGED_LLM_API_KEY/URL/MODEL as needed",
             ],
             bool(s.managed_providers.strip()),
         ),
@@ -464,13 +420,6 @@ def _setup_items() -> list[dict[str, Any]]:
             "Wallet top-ups and confirming payments",
             ["RAZORPAY_KEY_ID", "RAZORPAY_KEY_SECRET", "RAZORPAY_WEBHOOK_SECRET"],
             bool(s.razorpay_key_id and s.razorpay_key_secret and s.razorpay_webhook_secret),
-        ),
-        item(
-            "paypal",
-            "PayPal",
-            "Wallet top-ups paid with PayPal",
-            ["PAYPAL_CLIENT_ID", "PAYPAL_CLIENT_SECRET", "PAYPAL_WEBHOOK_ID"],
-            bool(s.paypal_client_id and s.paypal_client_secret and s.paypal_webhook_id),
         ),
         item(
             "gst",

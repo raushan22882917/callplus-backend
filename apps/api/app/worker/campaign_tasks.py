@@ -1,5 +1,5 @@
 """Campaign execution — a sequential broadcast throttled by a fixed delay
-between sends (campaign_*_interval_seconds) to stay under Twilio/Meta/email
+between sends (campaign_*_interval_seconds) to stay under carrier/Meta/email
 rate limits. Transient provider failures are retried with backoff
 (campaign_max_send_attempts); config errors fail the contact immediately."""
 
@@ -12,18 +12,14 @@ from datetime import UTC, datetime
 from app.core.config import get_settings
 from app.integrations.channel_senders import ChannelSendError, new_message_id
 from app.integrations.credentials import get_email_sender
-from app.integrations.credentials import SharedAccountError, require_own_twilio
 from app.integrations.email_client import send_email
-from app.integrations.twilio_client import TwilioClientError, place_outbound_call
 from app.integrations.whatsapp import WhatsAppAPIError, send_template_message
 from app.services import dialer, email_compliance, email_tracking, exotel, plans, privacy, telephony_plus, whatsapp_consent
 from app.services.cost_controls import SpendGuardError, guard_outbound
-from app.services.voicemail_detection import amd_callback_for_agent
 from app.services.webhooks import enqueue_webhook_event
 from app.worker.celery_app import celery_app
 from app.worker.tasks import ensure_engine
 from sqlalchemy import func, or_, select
-from twilio.base.exceptions import TwilioException
 
 from packages.database.models import (
     Call,
@@ -180,8 +176,6 @@ async def _run_campaign(campaign_id: str) -> None:
                     contact.result = {"error": str(exc), "attempts": attempts}
                     break
                 except (
-                    TwilioClientError,
-                    TwilioException,
                     WhatsAppAPIError,
                     exotel.ExotelError,
                     ChannelSendError,
@@ -244,24 +238,9 @@ async def _place_campaign_call(db, campaign: Campaign, phone_number, customer: C
     db.add(call)
     await db.flush()
 
-    settings = get_settings()
-    voice_webhook_url = (
-        f"{settings.public_base_url}/api/v1/webhooks/telephony/twilio/voice?call_id={call.id}"
-    )
-    status_callback_url = f"{settings.public_base_url}/api/v1/webhooks/telephony/twilio/status"
     try:
-        if phone_number.provider == exotel.PROVIDER:
-            call_sid = await exotel.place_outbound_call(db, call)
-        else:
-            await require_own_twilio(db, campaign.tenant_id)
-            call_sid = place_outbound_call(
-                to=customer.phone,
-                from_=phone_number.e164_number,
-                voice_webhook_url=voice_webhook_url,
-                status_callback_url=status_callback_url,
-                amd_callback_url=await amd_callback_for_agent(db, campaign.ai_agent_id),
-            )
-    except (TwilioClientError, TwilioException, exotel.ExotelError, SharedAccountError):
+        call_sid = await exotel.place_outbound_call(db, call)
+    except exotel.ExotelError:
         # Don't leave a phantom QUEUED row behind; a retry makes a fresh one.
         call.status = CallStatus.FAILED
         raise
@@ -356,7 +335,7 @@ async def _run_dialer_pass(db, campaign: Campaign, ds, phone_number) -> None:
             contact.status = CampaignContactStatus.FAILED
             contact.result = {"error": str(exc), "attempts": state.attempts}
             continue
-        except (TwilioClientError, TwilioException, exotel.ExotelError, SharedAccountError):
+        except exotel.ExotelError:
             await telephony_plus.record_disposition(
                 db, campaign, contact, disposition="failed", settings_row=ds, source="auto"
             )
