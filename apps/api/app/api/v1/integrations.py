@@ -35,6 +35,7 @@ from packages.database.models import (
     Integration,
     IntegrationCredential,
     IntegrationStatus,
+    PhoneNumber,
     Tenant,
     WhatsAppAccount,
 )
@@ -146,9 +147,14 @@ async def setup_status(
         },
         {
             "id": "sarvam",
-            "connected": connected["sarvam"],
+            "connected": managed.available("sarvam"),
             "title": "Sarvam voice",
-            "detail": "Paste your own Sarvam API key. The assistant speaks and listens on your account.",
+            "detail": (
+                "Included. CallPlus's Sarvam account hears, speaks and replies on every call, and each "
+                "minute comes out of your plan or wallet."
+                if managed.available("sarvam")
+                else "CallPlus's Sarvam account is not set up yet. Please contact support."
+            ),
         },
         {
             "id": "whatsapp",
@@ -157,20 +163,19 @@ async def setup_status(
             "detail": "Connect your own WhatsApp Business number.",
         },
     ]
-    calls_ready = connected["exotel"]
-    # CallPlus's Sarvam key is enough. An own key is the other price, not a requirement.
-    sarvam_ready = connected["sarvam"] or managed.available("sarvam")
-    if managed.available("sarvam") and not connected["sarvam"]:
-        items[1]["connected"] = True
-        items[1]["detail"] = (
-            "Included. CallPlus's key is used and each minute comes out of your plan or wallet. "
-            "Add your own key only if you want Sarvam to bill you instead."
+    # Calls work through the workspace's own Exotel account or a number CallPlus provides.
+    has_platform_number = (
+        await db.execute(
+            select(PhoneNumber.id)
+            .where(PhoneNumber.tenant_id == ctx.tenant_id, PhoneNumber.platform_owned.is_(True))
+            .limit(1)
         )
-    elif connected["sarvam"]:
-        items[1]["detail"] = (
-            "Your key is connected. On it you pay Sarvam and CallPlus does not charge the minutes. "
-            "On CallPlus, the minutes come out of your plan or wallet."
-        )
+    ).first() is not None
+    calls_ready = connected["exotel"] or has_platform_number
+    if has_platform_number:
+        items[0]["connected"] = True
+        items[0]["detail"] = "CallPlus provides your phone number. Choose its AI agent under Phone numbers."
+    sarvam_ready = managed.available("sarvam")
     return {
         "ready_for_calls": calls_ready and sarvam_ready,
         "message": None
@@ -295,32 +300,23 @@ MODE_LABELS = {
 
 
 async def _provider_state(db: AsyncSession, tenant: Tenant) -> list[dict]:
-    """For each provider: whether the workspace has its own account, whether CallPlus's is offered, what it chose and
-    what a call will actually use."""
+    """Sarvam on CallPlus's account is the only speech option. A workspace's own key, if one is still stored, is
+    shown (own_connected) but never used."""
     rows = (await db.execute(select(Integration).where(Integration.tenant_id == tenant.id))).scalars().all()
     own = {r.provider for r in rows if r.status == IntegrationStatus.CONNECTED}
     saved = tenant.provider_modes or {}
     out = []
-    for provider in managed.PROVIDERS:
+    for provider in managed.PROVIDERS:  # Sarvam only: speech always runs on CallPlus's account
         offered = managed.available(provider)
-        has_own = provider in own
-        choice = saved.get(provider) if saved.get(provider) in ("own", "managed") else None
-        order = ("managed", "own") if choice == "managed" else ("own", "managed")
-        using = "none"
-        for source in order:
-            if (source == "own" and has_own) or (source == "managed" and offered):
-                using = source
-                break
         out.append(
             {
                 "provider": provider,
                 "label": MODE_LABELS[provider],
-                "own_connected": has_own,
+                "own_connected": provider in own,
                 "managed_available": offered,
-                "choice": choice,
-                "using": using,
-                # Extra minutes counted per call minute when this runs on CallPlus's account.
-                "managed_extra_minutes": managed.extra_minutes(provider),
+                "choice": "managed" if saved.get(provider) == "managed" else None,
+                "using": "managed" if offered else "none",
+                "managed_extra_minutes": 0.0,
             }
         )
     return out
@@ -348,9 +344,10 @@ async def set_provider_mode(
     state = {s["provider"]: s for s in await _provider_state(db, tenant)}[payload.provider]
     if payload.mode == "managed" and not state["managed_available"]:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "CallPlus's account is not offered for this provider.")
-    if payload.mode == "own" and not state["own_connected"]:
+    if payload.mode == "own":
         raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_ENTITY, "Connect your own account for this provider first."
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            "Calls and replies always use CallPlus's Sarvam account; your own key is not used.",
         )
     modes = dict(tenant.provider_modes or {})
     if payload.mode is None:
@@ -371,13 +368,12 @@ async def provider_catalogue(
     """What the agent form and the integrations page offer: providers, languages and which are usable, either on the
     workspace's own account or on CallPlus's."""
     tenant = await db.get(Tenant, ctx.tenant_id)
-    state = {s["provider"]: s for s in await _provider_state(db, tenant)}
+    state = {s["provider"]: s for s in await _provider_state(db, tenant)}  # Sarvam only
     rows = (await db.execute(select(Integration).where(Integration.tenant_id == ctx.tenant_id))).scalars().all()
     llm = next((r.config for r in rows if r.provider == providers.LLM and r.status == IntegrationStatus.CONNECTED), None)
 
     def usable(provider: str) -> bool:
-        s = state.get(provider)
-        return provider == providers.SARVAM or bool(s and (s["own_connected"] or s["managed_available"]))
+        return provider == providers.SARVAM
 
     return {
         "stt": [{"id": k, "label": v, "connected": usable(k)} for k, v in providers.STT_PROVIDERS.items()],

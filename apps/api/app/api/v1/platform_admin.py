@@ -19,6 +19,7 @@ from app.schemas.platform import (
     AdminTenantRow,
 )
 from app.services import email_proof, plans
+from app.services.exotel import platform_configured as exotel_platform_configured
 from app.services.platform_usage import usage_summary
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import func, select, text
@@ -392,20 +393,21 @@ def _setup_items() -> list[dict[str, Any]]:
         item(
             "sarvam",
             "Sarvam AI",
-            "Voice, speech and replies for every workspace",
+            "Voice, speech and replies for every workspace (the only speech provider)",
             ["SARVAM_API_KEY"],
             bool(s.sarvam_api_key),
         ),
         item(
-            "managed_providers",
-            "CallPlus-provided hearing and AI (optional)",
-            "Lets workspaces use the platform's Deepgram and language-model accounts. "
-            "Sarvam is already offered from SARVAM_API_KEY and does not need to be listed.",
+            "exotel_platform",
+            "Platform Exotel account (optional)",
+            "Phone numbers CallPlus provides to workspaces (Admin -> Phone numbers). "
+            "Workspaces can still connect their own Exotel account.",
             [
-                "MANAGED_PROVIDERS (deepgram, llm)",
-                "DEEPGRAM_API_KEY, MANAGED_LLM_API_KEY/URL/MODEL as needed",
+                "EXOTEL_PLATFORM_SUBDOMAIN, EXOTEL_PLATFORM_ACCOUNT_SID",
+                "EXOTEL_PLATFORM_API_KEY, EXOTEL_PLATFORM_API_TOKEN",
+                "EXOTEL_PLATFORM_APP_ID, EXOTEL_PLATFORM_STREAM_KEY",
             ],
-            bool(s.managed_providers.strip()),
+            exotel_platform_configured(),
         ),
         item(
             "whatsapp",

@@ -1,8 +1,9 @@
 # Cloning a voice for an AI agent
 
 A person can have their voice cloned with their permission, and an agent can then speak with it on every call, phone
-and browser. Voices are cloned with **Sarvam** (instant clone, beta), on the workspace's own Sarvam account or on
-CallPlus's. A cloned voice speaks Indian languages and English; voice cloning must be enabled on the Sarvam account.
+and browser. Voices are cloned with **Sarvam** (instant clone, beta), on CallPlus's Sarvam account (speech is
+platform Sarvam only). A voice cloned earlier on a workspace's own Sarvam account still lists and deletes, but calls
+speak with the default Sarvam voice instead, since the platform account does not hold it. A cloned voice speaks Indian languages and English; voice cloning must be enabled on the Sarvam account.
 
 ElevenLabs cloning was removed. Voices cloned with ElevenLabs earlier still appear under **My voices** and can be
 deleted (only the CallPlus record is removed; the voice stays on that ElevenLabs account until someone deletes it

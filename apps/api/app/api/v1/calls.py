@@ -295,7 +295,8 @@ async def get_call_recording(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No recording for this call")
     if not exotel.is_recording_url(call.recording_url):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "This recording is no longer available")
-    creds = await exotel.get_credentials(db, ctx.tenant_id)
+    # A call on a number CallPlus provides was recorded on the platform's Exotel account.
+    creds = await exotel.credentials_for_call(db, call)
     if creds is None:
         raise HTTPException(
             status.HTTP_424_FAILED_DEPENDENCY, "Connect Exotel under Integrations to play recordings"

@@ -123,7 +123,7 @@ from packages.database.models.rbac import (
     role_permissions,
 )
 from packages.database.models.session import UserSession
-from packages.database.models.telephony import CallEvent, PhoneNumber
+from packages.database.models.telephony import CallEvent, NumberRequest, PhoneNumber
 from packages.database.models.telephony_plus import (  # noqa: E402
     CallForwardingRule,
     CallQueue,
@@ -228,6 +228,7 @@ __all__ = [
     "PaymentLinkStatus",
     "PaymentStatus",
     "Permission",
+    "NumberRequest",
     "PhoneNumber",
     "Plan",
     "Role",

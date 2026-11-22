@@ -86,17 +86,58 @@ async def _outbound_call(
     return result.scalar_one_or_none()
 
 
+async def _platform_outbound_by_sid(db: AsyncSession, call_sid: str) -> Call | None:
+    """An outbound call we placed from a platform-owned number, found by Exotel's CallSid alone.
+    For a stream whose "to" does not name the ExoPhone."""
+    result = await db.execute(
+        select(Call)
+        .join(
+            PhoneNumber,
+            (PhoneNumber.tenant_id == Call.tenant_id)
+            & (PhoneNumber.e164_number == Call.from_number),
+        )
+        .where(
+            Call.provider_call_sid == call_sid,
+            Call.direction == CallDirection.OUTBOUND,
+            PhoneNumber.platform_owned.is_(True),
+            PhoneNumber.provider == "exotel",
+        )
+        .limit(1)
+    )
+    return result.scalar_one_or_none()
+
+
 @router.post("/start", response_model=ExotelStartResponse)
 async def start_call(
     payload: ExotelStart, db: AsyncSession = Depends(get_db)
 ) -> ExotelStartResponse:
-    tenant_id = await exotel.tenant_for_stream_key(db, payload.stream_key)
-    if tenant_id is None:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "Unknown stream address")
-
     to_number = exotel.to_e164(payload.to)
     from_number = exotel.to_e164(payload.from_number)
+    platform = exotel.is_platform_stream_key(payload.stream_key)
+    if platform:
+        # The platform's own Exotel account: one stream address for every ExoPhone on it, so the
+        # workspace is the one the dialled number (always "to", inbound and outbound) is
+        # assigned to.
+        assigned = await exotel.platform_number(db, to_number)
+        if assigned is not None:
+            tenant_id = assigned.tenant_id
+        else:
+            placed = await _platform_outbound_by_sid(db, payload.call_sid)
+            if placed is None:
+                raise HTTPException(status.HTTP_404_NOT_FOUND, "No AI agent answers this number")
+            tenant_id = placed.tenant_id
+    else:
+        tenant_id = await exotel.tenant_for_stream_key(db, payload.stream_key)
+        if tenant_id is None:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Unknown stream address")
+
     outbound = await _outbound_call(db, tenant_id, payload.call_sid, from_number, to_number)
+    if outbound is not None and (
+        await exotel.is_platform_number(db, tenant_id, outbound.from_number)
+    ) != platform:
+        # Placed from a number on the other account (platform vs the workspace's own Exotel):
+        # this stream address does not own it.
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No AI agent answers this number")
     if outbound is not None:
         # One of our own outbound calls was answered: its checks ran when it was placed.
         if outbound.status not in (CallStatus.IN_PROGRESS, *TERMINAL_CALL_STATUSES):
@@ -110,6 +151,9 @@ async def start_call(
             PhoneNumber.tenant_id == tenant_id,
             PhoneNumber.e164_number == to_number,
             PhoneNumber.provider == "exotel",
+            # A workspace's own stream address never reaches a number CallPlus provides, and the
+            # platform's address only reaches those.
+            PhoneNumber.platform_owned.is_(platform),
         )
     )
     phone_number = result.scalar_one_or_none()

@@ -419,11 +419,14 @@ async def settle(db: AsyncSession, tenant_id: uuid.UUID) -> int:
 
 
 async def _exotel_numbers(db: AsyncSession, tenant_id: uuid.UUID) -> set[str]:
+    """The workspace's OWN Exotel numbers: only these get OWN_LINE_PAISE. A number the platform
+    assigned (platform_owned) runs on the platform's Exotel account, so it pays the call rate."""
     rows = (
         await db.execute(
             select(PhoneNumber.e164_number).where(
                 PhoneNumber.tenant_id == tenant_id,
                 PhoneNumber.provider == "exotel",
+                PhoneNumber.platform_owned.is_(False),
             )
         )
     ).scalars().all()

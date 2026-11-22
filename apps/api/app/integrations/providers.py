@@ -1,8 +1,8 @@
 """The speech and language providers a workspace can bring its own account for.
 
 CallPlus serves Indian businesses: Sarvam hears 22 Indian languages and English and speaks 11 of them, and every agent
-speaks with a Sarvam voice. A workspace may also hear callers with Deepgram, and use any OpenAI-compatible service
-(OpenAI, Google Gemini, Groq, Mistral and so on) as the model that writes the replies, paying them with its own key.
+hears, speaks and replies with Sarvam on the platform's SARVAM_API_KEY. Deepgram and a workspace's own language model or
+Sarvam key were offered before; old settings and agents that name them still load and simply run on Sarvam.
 
 The gateway (apps/realtime) reads which provider an agent uses from its call config; see internal.py.
 """
@@ -12,14 +12,13 @@ from app.integrations.sarvam import SARVAM_LANGUAGES
 
 STT_PROVIDERS: dict[str, str] = {
     "sarvam": "Sarvam (22 Indian languages and English)",
-    "deepgram": "Deepgram (more than 30 languages)",
 }
 TTS_PROVIDERS: dict[str, str] = {
     "sarvam": "Sarvam (11 Indian languages and English)",
 }
 SARVAM = "sarvam"
-DEEPGRAM = "deepgram"
-LLM = "llm"  # the integration row that holds the workspace's own language model
+DEEPGRAM = "deepgram"  # no longer used for calls; old agents that name it hear with Sarvam
+LLM = "llm"  # the integration row that held the workspace's own language model (ignored now)
 
 # Agents speak Indian languages only, always with a Sarvam voice. ElevenLabs and the non-Indian language list were
 # removed; agents saved with them still load and fall back to Sarvam (see credentials.speech_settings).

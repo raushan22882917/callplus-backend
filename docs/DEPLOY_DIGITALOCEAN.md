@@ -64,6 +64,16 @@ healthy (migrations run when the API starts). Run the same command for every lat
 ## 5. Point the providers at the new server
 - **Exotel:** each workspace's flow streams to `wss://rt.yourdomain.com/ws/exotel?k=...` (shown in
   Integrations → Exotel). Status callbacks are set per call by the API. Twilio was removed.
+- **Platform Exotel account (optional):** to give workspaces numbers from CallPlus's own Exotel
+  account, set all six `EXOTEL_PLATFORM_*` values in `.env` (subdomain `api.exotel.com` or
+  `api.in.exotel.com`, Account SID, API key and token, the outbound flow's App ID, and a random
+  `EXOTEL_PLATFORM_STREAM_KEY`). In that Exotel account, attach every ExoPhone to one flow: a
+  Voicebot applet pointing at `wss://rt.yourdomain.com/ws/exotel?k=<EXOTEL_PLATFORM_STREAM_KEY>`,
+  then a Hangup applet; turn on recording in the flow if wanted. Admin → Phone numbers shows the
+  address, the account's numbers and workspaces' requests. Calls on these numbers are charged the
+  normal call rate; only a workspace's own Exotel numbers get the own-line rate.
+- **Speech:** every call and text reply uses the platform `SARVAM_API_KEY`. A workspace's own
+  Sarvam key, Deepgram and own language model are no longer used.
 - **Razorpay:** webhook `https://api.yourdomain.com/api/v1/webhooks/payment/razorpay` with the same
   secret as `RAZORPAY_WEBHOOK_SECRET`; enable `payment.captured`, `order.paid` and the subscription events.
 - **Meta:** WhatsApp callback `https://api.yourdomain.com/api/v1/webhooks/whatsapp/meta`

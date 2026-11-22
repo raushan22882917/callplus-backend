@@ -603,8 +603,14 @@ async def sso_callback(
 
 
 # Sub-routers (imported last: they import helpers from this package).
-from app.api.v1 import platform_admin, platform_connectors, platform_usage  # noqa: E402
+from app.api.v1 import (  # noqa: E402
+    platform_admin,
+    platform_connectors,
+    platform_numbers,
+    platform_usage,
+)
 
 router.include_router(platform_usage.router)
 router.include_router(platform_admin.router)
+router.include_router(platform_numbers.router)
 router.include_router(platform_connectors.router)

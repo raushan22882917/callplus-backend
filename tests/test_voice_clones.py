@@ -58,7 +58,18 @@ def provider(monkeypatch: pytest.MonkeyPatch) -> dict:
     return state
 
 
+@pytest.fixture(autouse=True)
+def platform_sarvam(monkeypatch: pytest.MonkeyPatch):
+    """Speech is platform Sarvam only: voices are cloned on CallPlus's account."""
+    monkeypatch.setenv("SARVAM_API_KEY", "platform-sarvam")
+    get_settings.cache_clear()
+    yield
+    monkeypatch.undo()
+    get_settings.cache_clear()
+
+
 async def _own_sarvam(client: AsyncClient, auth: dict) -> None:
+    """A workspace's own Sarvam key: still saved, but never used for cloning or calls."""
     resp = await client.post("/api/v1/integrations/sarvam", headers=auth, json={"api_key": "own-sarvam"})
     assert resp.status_code == 201, resp.text
 
@@ -80,12 +91,10 @@ async def _tenant_id(client: AsyncClient, auth: dict) -> uuid.UUID:
 
 async def test_the_script_shows_the_consent_and_what_is_allowed(client: AsyncClient, provider: dict) -> None:
     auth = await _signup(client, slug="script-co")
-    none = (await client.get("/api/v1/voice-clones/script", headers=auth)).json()
-    assert none["available"] is False and none["source"] is None  # no Sarvam account yet
-    await _own_sarvam(client, auth)
+    await _own_sarvam(client, auth)  # ignored
     got = (await client.get("/api/v1/voice-clones/script", headers=auth)).json()
-    assert got["provider"] == "sarvam" and got["available"] and got["source"] == "own"
-    assert got["limit"] == 25 and got["used"] == 0
+    assert got["provider"] == "sarvam" and got["available"] and got["source"] == "managed"
+    assert got["limit"] == 2 and got["used"] == 0
     assert "permission" in got["consent_text"] and len(got["reading_passage"]) > 200 and got["version"]
     # ElevenLabs is no longer a voice provider.
     assert (await client.get("/api/v1/voice-clones/script?provider=elevenlabs", headers=auth)).status_code == 422
@@ -100,7 +109,7 @@ async def test_a_voice_is_cloned_with_consent_listed_and_audited(
     made = await _create(client, auth)  # no provider field: Sarvam
     assert made.status_code == 201, made.text
     body = made.json()
-    assert body["provider"] == "sarvam" and body["status"] == "ready" and body["key_source"] == "own"
+    assert body["provider"] == "sarvam" and body["status"] == "ready" and body["key_source"] == "managed"
     assert body["speaker_name"] == "Asha Rao" and body["consent_version"] == "2026-11-v1"
     assert not body["requires_verification"]
 
@@ -140,10 +149,12 @@ async def test_needs_a_provider_account_and_reports_provider_problems(
     get_settings.cache_clear()
     try:
         auth = await _signup(client, slug="noacct-co")
+        await _own_sarvam(client, auth)  # an own key does not make cloning available
         refused = await _create(client, auth)
-        assert refused.status_code == 422 and "Connect your Sarvam AI" in refused.json()["detail"]
+        assert refused.status_code == 422 and "not set up" in refused.json()["detail"]
 
-        await _own_sarvam(client, auth)
+        monkeypatch.setenv("SARVAM_API_KEY", "platform-sarvam")
+        get_settings.cache_clear()
         provider["fail"] = "This Sarvam account cannot make another cloned voice."
         failed = await _create(client, auth)
         assert failed.status_code == 422 and "cannot make another" in failed.json()["detail"]
@@ -153,7 +164,7 @@ async def test_needs_a_provider_account_and_reports_provider_problems(
 
 
 async def test_the_workspace_limit_on_cloned_voices(client: AsyncClient, provider: dict, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("VOICE_CLONES_OWN_CAP", "1")
+    monkeypatch.setenv("VOICE_CLONES_MANAGED_CAP", "1")
     get_settings.cache_clear()
     try:
         auth = await _signup(client, slug="cap-co")
@@ -193,7 +204,7 @@ def _legacy_clone(tenant_id: uuid.UUID, voice_id: str = "EXAVITQu4vr4xnSDxMaL") 
 async def test_an_old_elevenlabs_clone_lists_deletes_and_takes_no_slot(
     client: AsyncClient, provider: dict, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("VOICE_CLONES_OWN_CAP", "1")
+    monkeypatch.setenv("VOICE_CLONES_MANAGED_CAP", "1")
     get_settings.cache_clear()
     try:
         auth = await _signup(client, slug="legacy-clone")
@@ -229,11 +240,8 @@ async def test_an_old_elevenlabs_clone_lists_deletes_and_takes_no_slot(
 
 async def test_the_sarvam_script_names_sarvam_and_offers_its_languages(client: AsyncClient, provider: dict) -> None:
     auth = await _signup(client, slug="sv-script")
-    none = (await client.get("/api/v1/voice-clones/script?provider=sarvam", headers=auth)).json()
-    assert none["available"] is False
-    await _own_sarvam(client, auth)
     got = (await client.get("/api/v1/voice-clones/script?provider=sarvam", headers=auth)).json()
-    assert got["available"] and got["source"] == "own" and "Sarvam AI" in got["consent_text"]
+    assert got["available"] and got["source"] == "managed" and "Sarvam AI" in got["consent_text"]
     assert "hi-IN" in got["languages"] and "ur-IN" not in got["languages"]
     assert (await client.get("/api/v1/voice-clones/script?provider=nope", headers=auth)).status_code == 422
 
@@ -256,11 +264,11 @@ async def test_a_sarvam_voice_is_cloned_used_by_an_agent_and_reaches_the_gateway
     body = made.json()
     assert body["provider"] == "sarvam" and body["provider_voice_id"] == "svc-1" and body["language"] == "hi-IN"
     sent = provider["sarvam_created"][0]
-    assert sent["key"] == "own-sarvam" and sent["language"] == "hi-IN" and sent["audio"] == AUDIO
+    assert sent["key"] == "platform-sarvam" and sent["language"] == "hi-IN" and sent["audio"] == AUDIO
 
     heard = await client.post(f"/api/v1/voice-clones/{body['id']}/preview", headers=auth, json={"text": "Namaste"})
     assert heard.status_code == 200 and heard.content == b"ID3-sarvam"
-    assert provider["sarvam_preview"] == ("own-sarvam", "svc-1", "Namaste", "hi-IN")
+    assert provider["sarvam_preview"] == ("platform-sarvam", "svc-1", "Namaste", "hi-IN")
 
     agent = await client.post(
         "/api/v1/ai-agents", headers=auth,
@@ -275,13 +283,13 @@ async def test_a_sarvam_voice_is_cloned_used_by_an_agent_and_reaches_the_gateway
     db_session.add(call)
     await db_session.commit()
     cfg = (await client.get(f"/api/v1/internal/calls/{call.id}/config", headers={"X-Internal-Token": get_settings().internal_service_token})).json()
-    assert cfg["voice"] == "svc-1" and cfg["tts_provider"] == "sarvam" and cfg["tts_api_key"] == "own-sarvam"
+    assert cfg["voice"] == "svc-1" and cfg["tts_provider"] == "sarvam" and cfg["tts_api_key"] == "platform-sarvam"
 
     blocked = await client.delete(f"/api/v1/voice-clones/{body['id']}", headers=auth)
     assert blocked.status_code == 409 and "Hindi line" in blocked.json()["detail"]
     await client.patch(f"/api/v1/ai-agents/{agent.json()['id']}", headers=auth, json={"voice": "priya"})
     assert (await client.delete(f"/api/v1/voice-clones/{body['id']}", headers=auth)).status_code == 204
-    assert provider["sarvam_deleted"] == [("own-sarvam", "svc-1")]
+    assert provider["sarvam_deleted"] == [("platform-sarvam", "svc-1")]
 
 
 async def test_another_workspaces_sarvam_voice_id_is_refused_and_never_spoken(
@@ -332,3 +340,32 @@ async def test_a_voice_made_on_callplus_sarvam_account_still_uses_that_account(
     finally:
         monkeypatch.undo()
         get_settings.cache_clear()
+
+
+async def test_a_voice_made_on_the_workspaces_own_sarvam_account_is_not_spoken(
+    client: AsyncClient, provider: dict, db_session: AsyncSession
+) -> None:
+    """Made before speech became platform-only: the platform's account does not hold it, so calls
+    use the default voice. It still lists and deletes with the key it was made on."""
+    from app.integrations.credentials import speech_settings
+
+    auth = await _signup(client, slug="sv-own-old")
+    await _own_sarvam(client, auth)
+    me = await _tenant_id(client, auth)
+    clone = VoiceClone(
+        tenant_id=me, provider="sarvam", provider_voice_id="svc-own-1", name="Mine",
+        speaker_name="Ravi", key_source="own", status="ready", consent_version="2026-11-v1",
+        consent_text="I agree.", consent_at=datetime.now(UTC), language="hi-IN",
+    )
+    agent = AIAgent(
+        tenant_id=me, name="Old", language="hi-IN", tts_provider="sarvam", voice="svc-own-1"
+    )
+    db_session.add_all([clone, agent])
+    await db_session.commit()
+    speech = await speech_settings(db_session, me, agent)
+    assert speech["voice"] == "priya" and speech["tts_api_key"] == "platform-sarvam"
+    await db_session.delete(agent)
+    await db_session.commit()
+    gone = await client.delete(f"/api/v1/voice-clones/{clone.id}", headers=auth)
+    assert gone.status_code == 204
+    assert provider["sarvam_deleted"] == [("own-sarvam", "svc-own-1")]

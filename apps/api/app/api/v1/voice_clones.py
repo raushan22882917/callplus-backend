@@ -150,10 +150,10 @@ async def create_clone(
 
     key, source = await resolve_key(db, ctx.tenant_id, provider)
     if not key:
-        label = vc.PROVIDER_NAMES[provider]
+        # Speech is platform Sarvam only, so a voice is cloned on CallPlus's account or not at all.
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_ENTITY,
-            f"Connect your {label} account under Integrations (or use CallPlus's) before cloning a voice.",
+            "Voice cloning is not available yet: CallPlus's Sarvam account is not set up.",
         )
     settings = get_settings()
     cap = settings.voice_clones_managed_cap if source == "managed" else settings.voice_clones_own_cap

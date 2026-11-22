@@ -526,3 +526,40 @@ async def test_two_first_requests_at_once_create_one_wallet_and_neither_fails(cl
     assert len(set(ids)) == 1
     async with session_scope() as db:
         assert (await db.execute(select(func.count()).select_from(Wallet))).scalar_one() == 1
+
+
+async def test_a_call_on_a_number_callplus_provides_pays_the_normal_rate(
+    client: AsyncClient, razorpay
+):
+    """Only the workspace's OWN Exotel numbers skip the carrier bill. A number assigned from the
+    platform's Exotel account runs on a line the platform pays for."""
+    auth, tenant_id = await _workspace(client, "w-platform-line")
+    await _profile(client, auth)
+    await _top_up(client, auth, 1_000, razorpay)  # 450 in / 850 out per minute
+    agent = await _agent(client, auth)
+    async with session_scope() as db:
+        db.add(PhoneNumber(tenant_id=tenant_id, e164_number="+912233445566", provider="exotel"))
+        db.add(
+            PhoneNumber(
+                tenant_id=tenant_id, e164_number="+918000000010", provider="exotel",
+                platform_owned=True,
+            )
+        )
+        await db.commit()
+        assert await wallet._exotel_numbers(db, tenant_id) == {"+912233445566"}
+    customer, platform_line, own_line = "+919800000000", "+918000000010", "+912233445566"
+    await _call(tenant_id, agent, seconds=30, direction=CALL_OUTBOUND,
+                from_number=platform_line, to_number=customer)
+    await _call(tenant_id, agent, seconds=30, direction=CALL_INBOUND,
+                from_number=customer, to_number=platform_line)
+    await _call(tenant_id, agent, seconds=30, direction=CALL_OUTBOUND,
+                from_number=own_line, to_number=customer)
+
+    summary = (await client.get("/api/v1/wallet", headers=auth)).json()
+    assert summary["balance_paise"] == 100_000 - 850 - 450 - 250
+    txs = (await client.get("/api/v1/wallet/transactions", headers=auth)).json()
+    assert sorted(t["description"] for t in txs if t["kind"] == "call") == [
+        "Inbound call, 1 min",
+        "Outbound call, 1 min",
+        "Own-line call, 1 min",
+    ]

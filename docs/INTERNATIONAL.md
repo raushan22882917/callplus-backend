@@ -1,5 +1,11 @@
 # Bring your own providers
 
+> **No longer in effect.** Speech is now platform Sarvam only: every call and text reply uses the platform
+> `SARVAM_API_KEY`, and minutes come out of the workspace's plan or wallet. A workspace's own Sarvam key, Deepgram
+> and own language model are ignored (agents saved with `stt_provider = deepgram` still load and hear with Sarvam),
+> and `MANAGED_PROVIDERS`, `DEEPGRAM_API_KEY`, `MANAGED_LLM_*` and `MANAGED_MINUTE_EXTRAS` have no effect. The rest
+> of this page describes the earlier design.
+
 CallPlus serves Indian businesses. Sarvam hears 22 Indian languages and English and speaks 11 of them, and every agent
 speaks with a Sarvam voice, in an Indian language. A workspace may also connect its **own** accounts for two jobs, and
 pays those providers directly:

@@ -17,7 +17,7 @@ page, so check them against your console before relying on the margins.
 | **Enterprise** | Custom. Volume rates, from about ₹8 per minute |
 | **Annual** | Ten months' price for twelve (two months free) |
 | **Allowances** | Hard caps. See "Overage" below |
-| **Sarvam, two prices** | **CallPlus key** (`SARVAM_API_KEY`): one plan or wallet minute per call minute. **Workspace key**: the customer pays Sarvam and `cost_multiplier` is 0, so the plan and wallet are not charged again. Deepgram on CallPlus still adds its extra minutes. |
+| **Sarvam, one price** | Every call uses the CallPlus key (`SARVAM_API_KEY`): one plan or wallet minute per call minute. A workspace's own Sarvam key, Deepgram and own language model are no longer used. |
 
 Prices are in rupees, excluding GST.
 
@@ -65,7 +65,7 @@ Other costs that are not per minute:
 
 | Cost | Amount | Note |
 |---|---|---|
-| Phone number | paid by the workspace in its own Exotel account | CallPlus no longer buys numbers |
+| Phone number | paid by the workspace in its own Exotel account, or provided by CallPlus from the platform's Exotel account | a call on a CallPlus-provided number pays the normal call rate, not the own-line rate |
 | WhatsApp (Meta, India) | utility ₹0.115, marketing ₹0.8631, service free in the 24-hour window | Marketing rate rose in 2026. India rates come from secondary sources; Meta's own page links a CSV. Meta no longer makes utility messages inside the window free (from 1 Oct 2026) |
 | Razorpay | 2% + 18% GST on the fee, about 2.4% | Subscriptions on cards are quoted 0.9% plus platform fees |
 | Hosting (Railway) | about ₹5,100 / month at the current estimate | Dominated by memory ($28.71 of $30.46 so far this period) |

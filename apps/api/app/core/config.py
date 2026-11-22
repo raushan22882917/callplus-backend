@@ -24,6 +24,17 @@ class Settings(BaseSettings):
     # callback secret cannot mint session tokens. Local and test fall back to
     # the JWT secret when this is empty; production must set its own.
     exotel_webhook_secret: str = ""
+    # The platform's own Exotel account. A super admin assigns its ExoPhones to workspaces
+    # (app/services/platform_numbers.py); calls on them use these details instead of the
+    # workspace's own Exotel account. Configured only when all six are set.
+    exotel_platform_subdomain: str = ""
+    exotel_platform_account_sid: str = ""
+    exotel_platform_api_key: str = ""
+    exotel_platform_api_token: str = ""
+    # App ID of the platform account's outbound flow (the number next to it in App Bazaar).
+    exotel_platform_app_id: str = ""
+    # A random secret: the platform flow's Voicebot URL is wss://<realtime>/ws/exotel?k=<this>.
+    exotel_platform_stream_key: str = ""
     access_token_expire_minutes: int = 30
     refresh_token_expire_days: int = 14
 

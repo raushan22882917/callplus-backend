@@ -141,36 +141,31 @@ async def test_connect_llm_checks_the_key_before_saving(client: AsyncClient, mon
     assert catalogue["llm"] == {"connected": True, "label": "OpenAI", "model": "gpt-4.1"}
     assert list(catalogue["languages"]) == ["indian"] and "hi-IN" in catalogue["languages"]["indian"]
     assert {p["id"]: p["connected"] for p in catalogue["tts"]} == {"sarvam": True}
-    assert {p["id"] for p in catalogue["stt"]} == {"sarvam", "deepgram"}
-    assert {m["provider"] for m in catalogue["modes"]} == {"sarvam", "deepgram", "llm"}
+    assert {p["id"] for p in catalogue["stt"]} == {"sarvam"}
+    assert {m["provider"] for m in catalogue["modes"]} == {"sarvam"}
 
     from app.core.deps import RequestContext  # noqa: F401  (tenant id comes from the agent below)
     me = (await client.get("/api/v1/tenants/me", headers=auth)).json()
     import uuid
 
+    # Saved, but replies stay on Sarvam: speech and replies are platform Sarvam only.
     key = await get_llm_key(db_session, uuid.UUID(me["id"]))
-    assert isinstance(key, LlmEndpoint) and key.model == "gpt-4.1" and key.api_key == "sk-good"
+    assert not isinstance(key, LlmEndpoint) and key != "sk-good"
 
 
-async def test_agent_needs_deepgram_connected_and_an_indian_language(client: AsyncClient, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_agents_hear_and_speak_with_sarvam_in_an_indian_language(client: AsyncClient, monkeypatch: pytest.MonkeyPatch) -> None:
     auth = await _signup(client, slug="intl-co")
-    wish = {"name": "Hindi line", "language": "hi-IN", "stt_provider": "deepgram", "tts_provider": "sarvam", "voice": "priya"}
+    wish = {"name": "Hindi line", "language": "hi-IN", "stt_provider": "sarvam", "tts_provider": "sarvam", "voice": "priya"}
 
-    # Deepgram is not connected yet.
-    r = await client.post("/api/v1/ai-agents", headers=auth, json=wish)
-    assert r.status_code == 422 and "Connect your Deepgram" in r.json()["detail"]
-
+    # Deepgram is no longer offered, even with its key connected.
     await _connect_deepgram(client, auth, monkeypatch)
+    assert (await client.post("/api/v1/ai-agents", headers=auth, json={**wish, "stt_provider": "deepgram"})).status_code == 422
     # Non-Indian languages and ElevenLabs are no longer offered.
     assert (await client.post("/api/v1/ai-agents", headers=auth, json={**wish, "language": "es"})).status_code == 422
     assert (await client.post("/api/v1/ai-agents", headers=auth, json={**wish, "tts_provider": "elevenlabs"})).status_code == 422
-    # The right combination works and is stored.
     r = await client.post("/api/v1/ai-agents", headers=auth, json=wish)
     assert r.status_code == 201, r.text
-    assert (r.json()["stt_provider"], r.json()["tts_provider"], r.json()["voice"]) == ("deepgram", "sarvam", "priya")
-    # And it can be switched back to Sarvam for hearing.
-    back = await client.patch(f"/api/v1/ai-agents/{r.json()['id']}", headers=auth, json={"stt_provider": "sarvam"})
-    assert back.status_code == 200 and back.json()["stt_provider"] == "sarvam"
+    assert (r.json()["stt_provider"], r.json()["tts_provider"], r.json()["voice"]) == ("sarvam", "sarvam", "priya")
 
 
 async def _call_config(client: AsyncClient, db_session: AsyncSession, tenant_id, agent_id) -> dict:
@@ -185,24 +180,22 @@ async def _call_config(client: AsyncClient, db_session: AsyncSession, tenant_id,
     return resp.json()
 
 
-async def test_the_gateway_is_told_which_providers_to_use(client: AsyncClient, monkeypatch: pytest.MonkeyPatch, db_session: AsyncSession) -> None:
-    auth = await _signup(client, slug="gateway-co")
-    await _connect_deepgram(client, auth, monkeypatch)
-    agent = (await client.post("/api/v1/ai-agents", headers=auth, json={"name": "Line", "language": "ta-IN", "stt_provider": "deepgram", "voice": "kavya"})).json()
-    tenant_id = (await client.get("/api/v1/tenants/me", headers=auth)).json()["id"]
-
-    cfg = await _call_config(client, db_session, tenant_id, agent["id"])
-    assert (cfg["stt_provider"], cfg["tts_provider"]) == ("deepgram", "sarvam")
-    assert cfg["stt_api_key"] == "dg-key" and "tts_model" not in cfg
-    assert cfg["voice"] == "kavya" and cfg["language"] == "ta-IN" and cfg["stt_language"] == "ta-IN"
-
-    # Disconnecting a provider must never leave a call silent: it falls back to Sarvam.
-    assert (await client.delete("/api/v1/integrations/deepgram", headers=auth)).status_code == 204
+async def test_the_gateway_is_told_to_use_sarvam(client: AsyncClient, monkeypatch: pytest.MonkeyPatch, db_session: AsyncSession) -> None:
     import uuid
 
+    auth = await _signup(client, slug="gateway-co")
+    await _connect_deepgram(client, auth, monkeypatch)
+    agent = (await client.post("/api/v1/ai-agents", headers=auth, json={"name": "Line", "language": "ta-IN", "voice": "kavya"})).json()
+    tenant_id = (await client.get("/api/v1/tenants/me", headers=auth)).json()["id"]
+    # An agent saved with Deepgram before it was removed.
     agent_row = await db_session.get(AIAgent, uuid.UUID(agent["id"]))
-    settings = await speech_settings(db_session, uuid.UUID(tenant_id), agent_row)
-    assert settings["tts_provider"] == "sarvam" and settings["stt_provider"] == "sarvam"
+    agent_row.stt_provider = "deepgram"
+    await db_session.commit()
+
+    cfg = await _call_config(client, db_session, tenant_id, agent["id"])
+    assert (cfg["stt_provider"], cfg["tts_provider"]) == ("sarvam", "sarvam")
+    assert cfg["stt_api_key"] != "dg-key" and "tts_model" not in cfg
+    assert cfg["voice"] == "kavya" and cfg["language"] == "ta-IN" and cfg["stt_language"] == "ta-IN"
 
 
 async def test_an_old_elevenlabs_agent_loads_and_speaks_with_the_default_sarvam_voice(

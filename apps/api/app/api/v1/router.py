@@ -11,30 +11,30 @@ from app.api.v1 import (
     blocklist,
     calls,
     campaigns,
-    email_compliance,
-    email_intelligence,
-    email_tracking,
-    email_mailbox,
-    email_studio,
     channels,
     cost_controls,
     crm,
     csat,
     customers,
     developer,
+    email_compliance,
+    email_intelligence,
+    email_mailbox,
+    email_studio,
+    email_tracking,
     exotel_webhooks,
     guardrails,
     insights,
     integrations,
-    voice_clones,
     internal,
     internal_exotel,
     internal_flowtest,
     knowledge,
     mcp,
+    number_requests,
     oauth,
-    packs,
     operations,
+    packs,
     payments,
     platform,
     post_call,
@@ -45,6 +45,7 @@ from app.api.v1 import (
     tickets,
     transfer_targets,
     users,
+    voice_clones,
     wallet,
     whatsapp,
     whatsapp_studio,
@@ -64,6 +65,7 @@ api_router.include_router(tenants.router)
 api_router.include_router(customers.router)
 api_router.include_router(tickets.router)
 api_router.include_router(calls.router)
+api_router.include_router(number_requests.router)  # before agents: /phone-numbers/requests
 api_router.include_router(agents.router)
 api_router.include_router(ai_write.router)
 api_router.include_router(blocklist.router)

@@ -14,7 +14,7 @@ class AIAgentCreate(BaseModel):
     description: str | None = None
     language: str = "en-IN"
     voice: str | None = None
-    stt_provider: Literal["sarvam", "deepgram"] = "sarvam"
+    stt_provider: Literal["sarvam"] = "sarvam"  # speech is platform Sarvam only
     # Sarvam is the only voice; the field stays so clients that send it keep working.
     tts_provider: Literal["sarvam"] = "sarvam"
     greeting: str | None = None
@@ -48,7 +48,8 @@ class AIAgentUpdate(BaseModel):
     status: AgentStatus | None = None
     language: str | None = None
     voice: str | None = None
-    stt_provider: Literal["sarvam", "deepgram"] | None = None
+    # Sending "sarvam" moves an old Deepgram agent to Sarvam (it already runs on Sarvam).
+    stt_provider: Literal["sarvam"] | None = None
     tts_provider: Literal["sarvam"] | None = None  # sending "sarvam" moves an old ElevenLabs agent to Sarvam
     greeting: str | None = None
     system_prompt: str | None = None
@@ -130,6 +131,8 @@ class PhoneNumberRead(BaseModel):
     e164_number: str
     provider: str
     ai_agent_id: uuid.UUID | None
+    # True for a number CallPlus provides from its own Exotel account (assigned by a super admin).
+    platform_owned: bool = False
     created_at: datetime
 
 

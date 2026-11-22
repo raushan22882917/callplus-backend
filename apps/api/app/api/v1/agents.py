@@ -1,5 +1,6 @@
 import uuid
 
+from app.core.audit import log_audit_event
 from app.core.deps import RequestContext, get_db, require_permission
 from app.core.permissions import Permissions
 from app.core.repository import TenantScopedRepository
@@ -7,7 +8,6 @@ from app.integrations import providers
 from app.integrations.credentials import (
     DEFAULT_VOICE,
     get_llm_key,
-    get_provider_key,
     is_sarvam_voice,
 )
 from app.integrations.sarvam import SarvamAPIError, chat_completion
@@ -75,14 +75,9 @@ async def _save_number(db: AsyncSession, tenant_id: uuid.UUID, **fields) -> Phon
     return number
 
 
-async def _check_speech_choice(db: AsyncSession, tenant_id: uuid.UUID, *, stt: str, voice: str | None) -> None:
-    """An agent may hear with Deepgram only after the workspace connected its key, and may speak only with a Sarvam
-    cloned voice this workspace owns. The language is checked by the request schema (Indian languages only)."""
-    if stt == providers.DEEPGRAM and not await get_provider_key(db, tenant_id, providers.DEEPGRAM):
-        raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_ENTITY,
-            "Connect your Deepgram account under Integrations before choosing it for an agent.",
-        )
+async def _check_speech_choice(db: AsyncSession, tenant_id: uuid.UUID, *, voice: str | None) -> None:
+    """An agent may speak only with a Sarvam cloned voice this workspace owns. Hearing and speaking are Sarvam only
+    (the request schema refuses anything else); the language is checked by the schema too (Indian languages only)."""
     if is_sarvam_clone_id(voice) and await clone_for_voice(db, tenant_id, providers.SARVAM, voice) is None:
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_ENTITY, "That cloned voice is not available to this workspace."
@@ -104,7 +99,7 @@ async def create_agent(
     db: AsyncSession = Depends(get_db),
 ) -> AIAgent:
     await plans.ensure_can_create(db, ctx.tenant_id, "agents")
-    await _check_speech_choice(db, ctx.tenant_id, stt=payload.stt_provider, voice=payload.voice)
+    await _check_speech_choice(db, ctx.tenant_id, voice=payload.voice)
     agent = await AIAgentRepository(db, ctx.tenant_id).create(**payload.model_dump())
     await db.commit()
     await db.refresh(agent)
@@ -130,13 +125,8 @@ async def update_agent(
     repo = AIAgentRepository(db, ctx.tenant_id)
     agent = await repo.get(agent_id)
     changes = payload.model_dump(exclude_unset=True)
-    if {"stt_provider", "voice"} & changes.keys():
-        await _check_speech_choice(
-            db,
-            ctx.tenant_id,
-            stt=changes.get("stt_provider", agent.stt_provider),
-            voice=changes.get("voice", agent.voice),
-        )
+    if "voice" in changes:
+        await _check_speech_choice(db, ctx.tenant_id, voice=changes["voice"])
     if (
         changes.get("tts_provider") == providers.SARVAM
         and agent.tts_provider != providers.SARVAM
@@ -351,6 +341,20 @@ async def unregister_phone_number(
     ctx: RequestContext = Depends(require_permission(Permissions.AGENTS_MANAGE)),
     db: AsyncSession = Depends(get_db),
 ) -> None:
-    """Stops routing the number here. The number itself stays on the Exotel account."""
-    await PhoneNumberRepository(db, ctx.tenant_id).delete(number_id)
+    """Stops routing the number here. The number itself stays on the Exotel account. A number
+    CallPlus provides (platform_owned) is handed back: the row goes and the number is free to
+    assign again."""
+    repo = PhoneNumberRepository(db, ctx.tenant_id)
+    number = await repo.get(number_id)
+    if number.platform_owned:
+        await log_audit_event(
+            db,
+            tenant_id=ctx.tenant_id,
+            actor_user_id=ctx.user_id,
+            action="phone_number.platform_unassigned",
+            resource_type="phone_number",
+            resource_id=number.id,
+            extra={"e164": number.e164_number, "by_platform_admin": False},
+        )
+    await repo.delete(number_id)
     await db.commit()

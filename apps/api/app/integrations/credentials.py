@@ -1,7 +1,10 @@
-"""Resolves which speech/LLM credentials to use for a given tenant: their
-own (if they've connected one via POST /api/v1/integrations/{provider}) or
-the platform's shared one. Phone calls always use the workspace's own Exotel
-account (app/services/exotel.py).
+"""Resolves which speech/LLM credentials to use for a given tenant.
+
+Speech is platform Sarvam only: every call and text reply uses the platform's
+SARVAM_API_KEY ("managed"), and its minutes come out of the workspace's plan or
+wallet. A workspace's own Sarvam key, Deepgram and own language model may still
+be stored (old rows, the connect routes) but are ignored here. Phone calls use
+the workspace's own Exotel account or the platform's (app/services/exotel.py).
 
 Every call site that talks to Sarvam or another speech provider on behalf of
 a specific tenant should go through this module rather than reading
@@ -15,11 +18,11 @@ import uuid
 from app.core.crypto import decrypt_secret
 from app.integrations import managed
 from app.integrations.llm import LlmEndpoint
-from app.integrations.providers import DEEPGRAM, LLM, SARVAM
+from app.integrations.providers import SARVAM
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from packages.database.models import Integration, IntegrationCredential, IntegrationStatus, Tenant
+from packages.database.models import Integration, IntegrationCredential, IntegrationStatus
 
 
 async def _connected_integration(
@@ -56,38 +59,26 @@ async def get_email_sender(db: AsyncSession, tenant_id: uuid.UUID):
 
 
 OWN_ACCOUNT_MESSAGE = (
-    "Connect your own Exotel account under Integrations and add the ExoPhone you bought there. "
-    "Nothing is placed or bought on a shared account."
+    "Connect your own Exotel account under Integrations and add your ExoPhone, "
+    "or request a phone number from CallPlus under Phone numbers."
 )
 
 
 # --- which account a provider runs on: CallPlus's or the workspace's own ----------------------------------
 
 
-async def _preferred(db: AsyncSession, tenant_id: uuid.UUID, provider: str) -> str | None:
-    tenant = await db.get(Tenant, tenant_id)
-    mode = ((tenant.provider_modes or {}) if tenant else {}).get(provider)
-    return mode if mode in ("own", "managed") else None
-
-
 async def resolve_key(db: AsyncSession, tenant_id: uuid.UUID, provider: str) -> tuple[str, str]:
-    """(key, source) for a speech or Sarvam provider, source being "own", "managed" (the platform's account) or ""
-    when neither is available. The workspace's choice is honoured; if it chose an account that is not there, the
-    other one is used so a call never fails for a setting. With no choice, its own account comes first."""
-    own = await _connected_integration(db, tenant_id, provider)
-    prefer = await _preferred(db, tenant_id, provider)
-    order = ("managed", "own") if prefer == "managed" else ("own", "managed")
-    for source in order:
-        if source == "own" and own is not None:
-            return own[1], "own"
-        if source == "managed" and managed.available(provider):
-            return managed.platform_key(provider), "managed"
+    """(key, source) for a speech provider: the platform's Sarvam key with source "managed", or ("", "") when
+    SARVAM_API_KEY is unset or the provider is not Sarvam. A workspace's own key is never used."""
+    if provider == SARVAM and managed.available(SARVAM):
+        return managed.platform_key(SARVAM), "managed"
     return "", ""
 
 
 async def key_for_source(db: AsyncSession, tenant_id: uuid.UUID, provider: str, source: str) -> str:
-    """The key for one specific account ("own" or "managed"), whatever the workspace currently prefers. Used to reach
-    a thing that was created on that account, such as a cloned voice, even after the preference changed."""
+    """The key for one specific account ("own" or "managed"). Used to manage a thing made on that account, such as
+    deleting a cloned voice made on the workspace's own Sarvam account before speech became platform-only. Calls
+    never use the "own" key (see speech_settings)."""
     if source == "managed":
         return managed.platform_key(provider)
     own = await _connected_integration(db, tenant_id, provider)
@@ -95,42 +86,18 @@ async def key_for_source(db: AsyncSession, tenant_id: uuid.UUID, provider: str, 
 
 
 async def get_sarvam_api_key(db: AsyncSession, tenant_id: uuid.UUID) -> str:
-    """The Sarvam key for this workspace: its own, or CallPlus's when that is offered and chosen. Empty when
-    neither exists, so nothing is ever billed to a shared account that the platform did not switch on."""
+    """The platform's Sarvam key, or empty when SARVAM_API_KEY is unset."""
     return (await resolve_key(db, tenant_id, SARVAM))[0]
 
 
 async def get_provider_key(db: AsyncSession, tenant_id: uuid.UUID, provider: str) -> str:
-    """The key to use for a speech provider (deepgram): the workspace's own or CallPlus's."""
+    """The key for a speech provider: the platform's for Sarvam, empty for anything else (Deepgram is not used)."""
     return (await resolve_key(db, tenant_id, provider))[0]
 
 
 async def resolve_llm(db: AsyncSession, tenant_id: uuid.UUID) -> tuple["str | LlmEndpoint", str]:
-    """(what to pass as `api_key` when asking a model for a reply, source).
-
-    Own OpenAI-compatible model if connected ("own"). CallPlus's separate model if offered and chosen
-    ("managed"). Otherwise the Sarvam key from resolve_key: the workspace's own key wins unless it chose
-    CallPlus. "managed" is a plan minute. "own" means the workspace pays that provider.
-    """
-    own = await _connected_integration(db, tenant_id, LLM)
-    own_endpoint = None
-    if own is not None:
-        integration, key = own
-        cfg = integration.config or {}
-        if cfg.get("url") and cfg.get("model"):
-            own_endpoint = LlmEndpoint(
-                url=cfg["url"], model=cfg["model"], api_key=key, label=cfg.get("label") or "your language model"
-            )
-    prefer = await _preferred(db, tenant_id, LLM)
-    order = ("managed", "own") if prefer == "managed" else ("own", "managed")
-    for source in order:
-        if source == "own" and own_endpoint is not None:
-            return own_endpoint, "own"
-        if source == "managed" and managed.available(LLM):
-            endpoint = managed.platform_llm_endpoint()
-            if endpoint is not None:
-                return endpoint, "managed"
-    # No separate model: Sarvam writes the reply, on the workspace's own key or CallPlus's.
+    """(what to pass as `api_key` when asking a model for a reply, source): Sarvam's model on the platform key.
+    A workspace's own language model is ignored."""
     return await resolve_key(db, tenant_id, SARVAM)
 
 
@@ -156,48 +123,27 @@ async def speech_settings(db: AsyncSession, tenant_id: uuid.UUID, agent) -> dict
     """Which providers hear and speak for this agent, with the keys to use, for the realtime gateway, the voice to use,
     and what the call costs in minutes.
 
-    Sarvam always speaks. An agent saved with ElevenLabs (removed) or with a voice Sarvam does not know speaks with the
-    default Sarvam voice, so a call never goes silent. Deepgram hears only while an account for it is available (the
-    workspace's own, or CallPlus's); otherwise Sarvam hears. A cloned voice is reached with the account it was made
-    on, whatever the workspace prefers now. `cost_multiplier` is how many plan minutes one real minute costs. It is 1
-    when hearing, speaking or the reply runs on CallPlus, and 0 when every part uses the workspace's own keys.
-    Deepgram on CallPlus adds its extra minutes on top."""
+    Sarvam always hears and speaks, on the platform's key. An agent saved with Deepgram (no longer used) hears with
+    Sarvam; one saved with ElevenLabs (removed) or with a voice Sarvam does not know speaks with the default Sarvam
+    voice, so a call never goes silent. A cloned voice is used only when it was made on the platform's account; one
+    made on the workspace's own Sarvam account falls back to the default voice. `cost_multiplier` is how many plan
+    minutes one real minute costs: always 1."""
     from app.services.voice_clones import clone_for_voice, is_sarvam_clone_id
 
-    stt = getattr(agent, "stt_provider", None) or SARVAM
-    tts = SARVAM
     voice = (getattr(agent, "voice", None) or "").strip()
     if (getattr(agent, "tts_provider", None) or SARVAM) != SARVAM or not is_sarvam_voice(voice):
         voice = DEFAULT_VOICE
-    sarvam_key, sarvam_source = await resolve_key(db, tenant_id, SARVAM)
-    stt_key, stt_source = sarvam_key, sarvam_source
-    tts_key, tts_source = sarvam_key, sarvam_source
-    if stt == DEEPGRAM:
-        stt_key, stt_source = await resolve_key(db, tenant_id, DEEPGRAM)
-        if not stt_key:
-            stt, stt_key, stt_source = SARVAM, sarvam_key, sarvam_source
+    sarvam_key, _source = await resolve_key(db, tenant_id, SARVAM)
     if is_sarvam_clone_id(voice):
         clone = await clone_for_voice(db, tenant_id, SARVAM, voice)
-        clone_key = await key_for_source(db, tenant_id, SARVAM, clone.key_source) if clone is not None else ""
-        if clone_key:
-            tts_key, tts_source = clone_key, clone.key_source
-        else:
-            voice = DEFAULT_VOICE  # not this workspace's voice, or its account is gone
-    llm_key, llm_source = await resolve_llm(db, tenant_id)
-    # Included price when CallPlus pays a provider. Own keys only: charge 0.
-    # Free only when every part really runs on the workspace's own key. A part with no key at all is not
-    # "own", so it stays billable: never let a missing key turn into free minutes.
-    all_own = all(source == "own" for source in (stt_source, tts_source, llm_source))
-    multiplier = 0.0 if all_own else 1.0
-    if stt_source == "managed" and stt != SARVAM:
-        multiplier += managed.extra_minutes(stt)
-    if isinstance(llm_key, LlmEndpoint) and llm_source == "managed":
-        multiplier += managed.extra_minutes(LLM)
+        if clone is None or clone.key_source != "managed":
+            voice = DEFAULT_VOICE  # not this workspace's voice, or made on an account calls no longer use
+    # Never free: every part runs on the platform's account. A missing key must not turn into free minutes either.
     return {
-        "stt_provider": stt,
-        "stt_api_key": stt_key,
-        "tts_provider": tts,
-        "tts_api_key": tts_key,
+        "stt_provider": SARVAM,
+        "stt_api_key": sarvam_key,
+        "tts_provider": SARVAM,
+        "tts_api_key": sarvam_key,
         "voice": voice,
-        "cost_multiplier": round(multiplier, 2),
+        "cost_multiplier": 1.0,
     }
