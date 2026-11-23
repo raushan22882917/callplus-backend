@@ -65,7 +65,7 @@ class WalletTransaction(Base, UUIDPrimaryKeyMixin, TenantScopedMixin):
 
 
 class WalletTopup(Base, UUIDPrimaryKeyMixin, TenantScopedMixin, TimestampMixin):
-    """One recharge: the Razorpay order, what was paid, the GST split and the invoice."""
+    """One recharge: the Razorpay or PayPal order, what was paid, the GST split and the invoice."""
 
     __tablename__ = "wallet_topups"
 
@@ -80,7 +80,7 @@ class WalletTopup(Base, UUIDPrimaryKeyMixin, TenantScopedMixin, TimestampMixin):
     sgst_paise: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     igst_paise: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     total_paise: Mapped[int] = mapped_column(Integer, nullable=False)  # charged: amount + GST
-    # Unused. PayPal was removed; these stay as nullable columns because old rows may hold values.
+    # What PayPal collected, in US cents, and the rupees-per-dollar rate used. Empty for Razorpay.
     charged_cents: Mapped[int | None] = mapped_column(Integer)
     fx_inr_per_usd: Mapped[int | None] = mapped_column(Integer)
     inbound_rate_paise: Mapped[int] = mapped_column(Integer, nullable=False)

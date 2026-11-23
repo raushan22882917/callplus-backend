@@ -204,6 +204,17 @@ class Settings(BaseSettings):
     razorpay_key_id: str = ""
     razorpay_key_secret: str = ""
     razorpay_webhook_secret: str = ""
+    # PayPal Checkout for wallet top-ups (developer.paypal.com > Apps & Credentials).
+    # Webhook URL: {PUBLIC_BASE_URL}/api/v1/webhooks/payment/paypal
+    # Events: CHECKOUT.ORDER.APPROVED, PAYMENT.CAPTURE.COMPLETED.
+    # paypal_mode is "sandbox" or "live". The client id is public; the secret is not.
+    paypal_client_id: str = ""
+    paypal_client_secret: str = ""
+    paypal_webhook_id: str = ""
+    paypal_mode: str = "sandbox"
+    # Fallback when the live USD to INR rate cannot be read. PayPal collects dollars.
+    # The wallet still credits rupees. The charged order stores the rate it actually used.
+    paypal_inr_per_usd: int = 88
     # Who the GST invoice for a wallet top-up is issued by. The state code (GST numeric,
     # e.g. "08" Rajasthan) decides CGST+SGST (same state) versus IGST (another state).
     seller_legal_name: str = "CallPlus"

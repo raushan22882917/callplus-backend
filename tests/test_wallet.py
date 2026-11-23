@@ -10,7 +10,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from app.api.v1 import wallet as wallet_api
 from app.core.config import get_settings
-from app.integrations import razorpay_client
+from app.integrations import paypal_client, razorpay_client
 from app.services import plans, wallet
 from app.worker import wallet_tasks
 from httpx import AsyncClient
@@ -277,32 +277,225 @@ async def test_the_webhook_credits_a_payment_the_browser_never_confirmed(client:
     assert (await client.get("/api/v1/wallet", headers=auth)).json()["balance_paise"] == 50_000
 
 
-async def test_paypal_is_gone_and_an_old_paypal_top_up_still_lists(client: AsyncClient) -> None:
-    auth, tenant = await _workspace(client, "w-no-paypal")
+def _rupees_left(cents: int, rate: int) -> int:
+    """Paise left after PayPal's receiving fee, GST on that fee, and the 3% conversion cut."""
+    kept = cents * paypal_client._FEE_KEEP - paypal_client._FIXED_DRAG
+    return (kept * rate * paypal_client._FX_KEEP) // paypal_client._SCALE
+
+
+def test_rupees_convert_to_dollars_and_a_dollar_amount_is_not_converted_again(monkeypatch) -> None:
+    monkeypatch.setattr(get_settings(), "paypal_inr_per_usd", 88)
+    charged = paypal_client.charge_cents(8_800, "INR")
+    assert charged == 147
+    assert _rupees_left(charged, 88) >= 8_800
+    assert _rupees_left(charged - 1, 88) < 8_800
+    quote = paypal_client.charge_cents(11_800, "INR")
+    assert quote == 184
+    assert paypal_client.usd_value(11_800) == "1.84"
+    assert paypal_client.charge_cents(134, "USD") == 134
+    payload = paypal_client.order_payload(amount_paise=134, receipt="r", custom_id="c", currency="USD")
+    assert payload["purchase_units"][0]["amount"] == {"currency_code": "USD", "value": "1.34"}
+
+
+def test_a_paypal_invoice_states_the_dollars_collected_and_keeps_tax_in_rupees() -> None:
+    from types import SimpleNamespace
+
+    topup = SimpleNamespace(
+        invoice_number="CP/26/000001",
+        paid_at=datetime(2026, 11, 11, tzinfo=UTC),
+        billing_name="Acme",
+        gstin=None,
+        state_code="27",
+        amount_paise=100_000,
+        igst_paise=18_000,
+        cgst_paise=0,
+        sgst_paise=0,
+        total_paise=118_000,
+        provider="paypal",
+        provider_payment_id="CAP1",
+        charged_cents=1_341,
+        fx_inr_per_usd=88,
+    )
+    page = wallet.invoice_html(topup, {"name": "CallPlus", "gstin": "x", "address": "a"})
+    assert "$13.41" in page
+    assert "₹88 = $1" in page
+    assert "₹1,180.00" in page
+
+
+def test_paypal_amounts_reject_anything_that_is_not_rupees_and_paise() -> None:
+    assert paypal_client.paise_from_amount({"value": "118.00"}) == 11800
+    assert paypal_client.paise_from_amount({"value": "0.5"}) == 50
+    assert paypal_client.paise_from_amount({"value": "10"}) == 1000
+    assert paypal_client.paise_from_amount({"value": "1.234"}) is None
+    assert paypal_client.paise_from_amount({"value": "-1.00"}) is None
+
+
+async def test_a_paypal_top_up_is_captured_and_a_webhook_cannot_credit_it_twice(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(get_settings(), "paypal_client_id", "paypal-client")
+    monkeypatch.setattr(get_settings(), "paypal_client_secret", "paypal-secret")
+    asked: dict = {}
+
+    async def create_order(*, amount_paise, receipt, custom_id, return_url=None, cancel_url=None):
+        asked["paise"] = amount_paise
+        asked["return_url"] = return_url
+        return {
+            "id": "PAYORDER1",
+            "approve_url": "https://www.sandbox.paypal.com/checkoutnow?token=PAYORDER1",
+        }
+
+    def _order(order_id: str) -> dict:
+        return {
+            "id": order_id,
+            "status": "COMPLETED",
+            "purchase_units": [{
+                "payments": {"captures": [{
+                    "id": "CAP1",
+                    "status": "COMPLETED",
+                    "amount": {
+                        "currency_code": "USD",
+                        "value": paypal_client.usd_value(asked["paise"]),
+                    },
+                }]},
+            }],
+        }
+
+    async def capture_order(order_id):
+        return _order(order_id)
+
+    async def verify_webhook(headers, event):
+        return headers.get("paypal-transmission-id") == "good"
+
+    monkeypatch.setattr(paypal_client, "create_order", create_order)
+    monkeypatch.setattr(paypal_client, "capture_order", capture_order)
+    monkeypatch.setattr(paypal_client, "verify_webhook", verify_webhook)
+
+    auth, _tenant = await _workspace(client, "w-paypal")
+    await _profile(client, auth)
+    missing = await client.post(
+        "/api/v1/wallet/topups", headers=auth, json={"amount_rupees": 100, "provider": "nope"}
+    )
+    assert missing.status_code == 422
+
+    created = await client.post(
+        "/api/v1/wallet/topups", headers=auth, json={"amount_rupees": 100, "provider": "paypal"}
+    )
+    assert created.status_code == 201, created.text
+    body = created.json()
+    assert body["provider"] == "paypal"
+    assert body["client_id"] == "paypal-client"
+    assert body["order_id"] == "PAYORDER1"
+    assert body["approve_url"].startswith("https://www.sandbox.paypal.com/")
+    assert asked["return_url"] and "paypal=topup" in asked["return_url"]
+    assert (await client.get("/api/v1/wallet", headers=auth)).json()["balance_paise"] == 0
+    razorpay_confirm = await client.post(
+        f"/api/v1/wallet/topups/{body['topup_id']}/verify",
+        headers=auth,
+        json={"payment_id": "pay_paypalxx", "signature": "0" * 16},
+    )
+    assert razorpay_confirm.status_code == 400
+
+    captured = await client.post(f"/api/v1/wallet/topups/{body['topup_id']}/capture", headers=auth)
+    assert captured.status_code == 200, captured.text
+    assert captured.json()["balance_paise"] == 10_000
+    again = await client.post(f"/api/v1/wallet/topups/{body['topup_id']}/capture", headers=auth)
+    assert again.json()["balance_paise"] == 10_000
+
+    event = {
+        "event_type": "PAYMENT.CAPTURE.COMPLETED",
+        "resource": {
+            "id": "CAP1",
+            "amount": {
+                "currency_code": "USD",
+                "value": paypal_client.usd_value(body["amount_paise"]),
+            },
+            "supplementary_data": {"related_ids": {"order_id": "PAYORDER1"}},
+        },
+    }
+    forged = await client.post("/api/v1/webhooks/payment/paypal", json=event)
+    assert forged.status_code == 403
+    assert (await client.get("/api/v1/wallet", headers=auth)).json()["balance_paise"] == 10_000
+    short = json.loads(json.dumps(event))
+    short["resource"]["amount"]["value"] = "1.00"
+    short["resource"]["id"] = "CAPSHORT"
+    refused = await client.post(
+        "/api/v1/webhooks/payment/paypal",
+        content=json.dumps(short),
+        headers={"paypal-transmission-id": "good", "Content-Type": "application/json"},
+    )
+    assert refused.status_code == 200
+    assert (await client.get("/api/v1/wallet", headers=auth)).json()["balance_paise"] == 10_000
+    replay = await client.post(
+        "/api/v1/webhooks/payment/paypal",
+        content=json.dumps(event),
+        headers={"paypal-transmission-id": "good", "Content-Type": "application/json"},
+    )
+    assert replay.status_code == 200
+    assert (await client.get("/api/v1/wallet", headers=auth)).json()["balance_paise"] == 10_000
+
+
+async def test_an_approved_paypal_order_is_captured_by_the_webhook(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(get_settings(), "paypal_client_id", "paypal-client")
+    monkeypatch.setattr(get_settings(), "paypal_client_secret", "paypal-secret")
+    asked: dict = {}
+
+    async def create_order(*, amount_paise, receipt, custom_id, return_url=None, cancel_url=None):
+        asked["paise"] = amount_paise
+        return {
+            "id": "PAYORDER2",
+            "approve_url": "https://www.sandbox.paypal.com/checkoutnow?token=PAYORDER2",
+        }
+
+    async def capture_order(order_id):
+        return {
+            "id": order_id,
+            "status": "COMPLETED",
+            "purchase_units": [{
+                "payments": {"captures": [{
+                    "id": "CAP2",
+                    "status": "COMPLETED",
+                    "amount": {
+                        "currency_code": "USD",
+                        "value": paypal_client.usd_value(asked["paise"]),
+                    },
+                }]},
+            }],
+        }
+
+    async def verify_webhook(headers, event):
+        return True
+
+    monkeypatch.setattr(paypal_client, "create_order", create_order)
+    monkeypatch.setattr(paypal_client, "capture_order", capture_order)
+    monkeypatch.setattr(paypal_client, "verify_webhook", verify_webhook)
+    auth, _tenant = await _workspace(client, "w-paypal-hook")
+    await _profile(client, auth)
+    created = await client.post(
+        "/api/v1/wallet/topups", headers=auth, json={"amount_rupees": 100, "provider": "paypal"}
+    )
+    assert created.status_code == 201, created.text
+    approved = await client.post(
+        "/api/v1/webhooks/payment/paypal",
+        json={"event_type": "CHECKOUT.ORDER.APPROVED", "resource": {"id": "PAYORDER2"}},
+        headers={"paypal-transmission-id": "good"},
+    )
+    assert approved.status_code == 200, approved.text
+    assert (await client.get("/api/v1/wallet", headers=auth)).json()["balance_paise"] == 10_000
+
+
+async def test_paypal_without_credentials_is_refused(client: AsyncClient) -> None:
+    auth, _tenant = await _workspace(client, "w-paypal-off")
     await _profile(client, auth)
     refused = await client.post(
         "/api/v1/wallet/topups", headers=auth, json={"amount_rupees": 100, "provider": "paypal"}
     )
-    assert refused.status_code == 422
-    assert (await client.post("/api/v1/webhooks/payment/paypal", json={})).status_code in (404, 405)
-    assert (await client.post("/api/v1/wallet/paypal/capture", headers=auth, json={"order_id": "X1X"})).status_code in (404, 405)
+    assert refused.status_code == 424
+    assert "PAYPAL_CLIENT_ID" in refused.json()["detail"]
     summary = (await client.get("/api/v1/wallet", headers=auth)).json()
-    assert not [k for k in summary if "paypal" in k]
-    assert "international" not in summary["price_card"]
-
-    async with session_scope() as db:  # a row written back when PayPal was offered
-        db.add(
-            WalletTopup(
-                tenant_id=tenant, provider="paypal", provider_order_id="PAYOLD1", status="paid",
-                amount_paise=10_000, cgst_paise=0, sgst_paise=0, igst_paise=1_800, total_paise=11_800,
-                charged_cents=141, fx_inr_per_usd=88, inbound_rate_paise=450, outbound_rate_paise=800,
-                paid_at=datetime.now(UTC),
-            )
-        )
-        await db.commit()
-    listed = await client.get("/api/v1/wallet/topups", headers=auth)
-    assert listed.status_code == 200, listed.text
-    assert [row["provider"] for row in listed.json()] == ["paypal"]
+    assert summary["paypal_enabled"] is False and summary["paypal_inr_per_usd"] == 0
 
 
 async def test_a_paid_plan_can_buy_credit_and_legacy_cannot_and_nobody_else_can_see_a_top_up(client: AsyncClient, razorpay):

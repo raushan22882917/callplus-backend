@@ -59,7 +59,7 @@ OWN_LINE_PAISE = 250
 
 # What one unit costs us, in paise, before the payment fee. An India inbound minute is about
 # 294 and an outbound minute about 664 (docs/BILLING.md). The fee is 4% of the price we
-# charge, which covers Razorpay. After cost and that fee, at
+# charge, which covers Razorpay and leaves room for PayPal. After cost and that fee, at
 # least 12% of the price has to remain, or the rate is too low to sell.
 CALL_COST_INBOUND_PAISE = 294
 CALL_COST_OUTBOUND_PAISE = 664
@@ -530,6 +530,20 @@ async def ensure_call_balance(db: AsyncSession, tenant_id: uuid.UUID) -> None:
 # ---- invoice --------------------------------------------------------------------------------
 
 
+def _paypal_collected(topup: WalletTopup) -> str:
+    """The dollars PayPal collected, beside an invoice whose tax lines stay in rupees."""
+    cents = getattr(topup, "charged_cents", None)
+    if topup.provider != "paypal" or not cents:
+        return ""
+    dollars = f"${cents // 100}.{cents % 100:02d}"
+    rate = getattr(topup, "fx_inr_per_usd", None)
+    rate_note = f" at ₹{rate} = $1" if rate else ""
+    return (
+        f"<p class=muted>PayPal collected {dollars}{rate_note}. "
+        "The amounts in this invoice are Indian rupees.</p>"
+    )
+
+
 def invoice_html(topup: WalletTopup, seller: dict) -> str:
     e = html.escape
 
@@ -553,5 +567,6 @@ h1{{font-size:20px;margin:0 0 4px}}table{{width:100%;border-collapse:collapse;ma
 <table><tr><th>Description</th><th class=r>Amount</th></tr>
 <tr><td>Prepaid wallet credit (AI calling and messaging)</td><td class=r>{money(topup.amount_paise)}</td></tr>{rows}
 <tr class=tot><td>Total paid</td><td class=r>{money(topup.total_paise)}</td></tr></table>
+{_paypal_collected(topup)}
 <p class=muted>Payment {e(topup.provider_payment_id or '')}. Wallet credit is used for answered call minutes and messages and does not expire.</p>
 </body></html>"""

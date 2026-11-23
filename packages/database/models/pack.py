@@ -33,7 +33,7 @@ class PackPurchase(Base, UUIDPrimaryKeyMixin, TenantScopedMixin, TimestampMixin)
     sgst_paise: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     igst_paise: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     total_paise: Mapped[int] = mapped_column(Integer, nullable=False)  # charged: amount + GST
-    charged_cents: Mapped[int | None] = mapped_column(Integer)  # unused (PayPal removed); kept for old rows
+    charged_cents: Mapped[int | None] = mapped_column(Integer)  # PayPal: US cents collected
     fx_inr_per_usd: Mapped[int | None] = mapped_column(Integer)
     invoice_number: Mapped[str | None] = mapped_column(String(32), unique=True)
     paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

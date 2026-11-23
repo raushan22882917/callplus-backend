@@ -15,6 +15,9 @@ for _key in (
     "EMBEDDINGS_API_KEY",
     "RAZORPAY_KEY_ID",
     "RAZORPAY_KEY_SECRET",
+    "PAYPAL_CLIENT_ID",
+    "PAYPAL_CLIENT_SECRET",
+    "PAYPAL_WEBHOOK_ID",
     "SMTP_HOST",
 ):
     os.environ[_key] = ""

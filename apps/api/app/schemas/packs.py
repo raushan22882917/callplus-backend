@@ -12,7 +12,7 @@ class PackPurchaseCreate(BaseModel):
     gives the bundle price."""
 
     items: list[PackCode] = Field(min_length=1, max_length=3)
-    provider: Literal["razorpay"] = "razorpay"
+    provider: Literal["razorpay", "paypal"] = "razorpay"
     billing_name: str | None = Field(default=None, min_length=2, max_length=255)
     gstin: str | None = Field(default=None, max_length=15)
     state_code: str | None = Field(default=None, pattern=r"^\d{2}$")
@@ -26,6 +26,10 @@ class PackPurchaseCreate(BaseModel):
 class PackVerify(BaseModel):
     payment_id: str = Field(min_length=3, max_length=64)
     signature: str = Field(min_length=10, max_length=128)
+
+
+class PackPayPalCapture(BaseModel):
+    order_id: str = Field(min_length=3, max_length=64)
 
 
 class PackPurchaseRead(BaseModel):

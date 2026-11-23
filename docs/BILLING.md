@@ -217,14 +217,29 @@ minutes and messages they use.
 - **Who can use it.** Free workspaces switch to pay-as-you-go on their first top-up. Workspaces on a
   monthly plan have their own minutes, and `legacy` (unlimited) workspaces are not changed.
 - **Payment confirmation.** The browser confirms with Razorpay's signature right after Checkout;
-  the `payment.captured` / `order.paid` webhook does the same if the browser never returns. Razorpay
-  credits an order only when the paid amount is exactly the one we asked for. Everything is charged in rupees.
-  PayPal and dollar payments were removed; old top-ups paid that way still list and keep their invoices.
+  the `payment.captured` / `order.paid` webhook does the same if the browser never returns. PayPal
+  is the same wallet: `POST /wallet/topups` with `"provider": "paypal"` creates an order for the
+  rupee total (credit plus GST), charged in US dollars because this PayPal account cannot receive
+  INR. The rupee total is turned into dollars at the live USD to INR rate, read again for
+  each order and kept for one minute on the page. The dollar charge is rounded up and includes
+  PayPal's receiving fee, GST on that fee, and PayPal's 3% conversion cut, so the rupees
+  credited are covered (`PAYPAL_INR_PER_USD` is only the fallback when that rate cannot be read). The wallet, the quote, and the
+  invoice show both: the tax invoice stays in rupees, and the PayPal line is the dollars collected
+  (`charged_cents` on the top-up). A dollar invoice is charged as those dollars, not converted again.
+  PayPal sends the buyer back to
+  `/billing?paypal=topup&token={order id}`, and the dashboard calls `POST /wallet/paypal/capture` to
+  capture it and credit the rupee amount. `POST /wallet/topups/{id}/capture` does the same. The
+  webhook `{PUBLIC_BASE_URL}/api/v1/webhooks/payment/paypal` (events `CHECKOUT.ORDER.APPROVED` and
+  `PAYMENT.CAPTURE.COMPLETED`) captures and credits if the browser never returns. Both providers
+  credit an order only when the paid amount is exactly the one we asked for.
 - **API:** `GET /wallet`, `PUT /wallet/billing-profile`, `POST /wallet/topups`,
-  `POST /wallet/topups/{id}/verify`,
+  `POST /wallet/topups/{id}/verify`, `POST /wallet/topups/{id}/capture`, `POST /wallet/paypal/capture`,
   `GET /wallet/transactions`,
   `GET /wallet/topups`, `GET /wallet/topups/{id}/invoice`. Dashboard: Billing → Wallet.
+  PayPal needs `PAYPAL_CLIENT_ID`, `PAYPAL_CLIENT_SECRET`, `PAYPAL_WEBHOOK_ID`, and
+  `PAYPAL_MODE` (`sandbox` or `live`). The buyer pays in USD at the live rupees-per-dollar rate.
 - **Before launch:** set `SELLER_LEGAL_NAME`, `SELLER_GSTIN`, `SELLER_STATE_CODE`,
   `SELLER_ADDRESS`; point the Razorpay webhook at `/api/v1/webhooks/payment/razorpay` and enable
-  `payment.captured` and `order.paid`; check the invoice wording
+  `payment.captured` and `order.paid`; for PayPal, point the webhook at `/api/v1/webhooks/payment/paypal`
+  and enable `CHECKOUT.ORDER.APPROVED` and `PAYMENT.CAPTURE.COMPLETED`; check the invoice wording
   with your accountant.
