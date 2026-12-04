@@ -296,3 +296,28 @@ def test_static_call_context_is_reused_within_a_call_and_expires(monkeypatch):
     assert agent_engine._cached_static(conversation_id) is None
     agent_engine.forget_static_context(conversation_id)
     assert conversation_id not in agent_engine._static_cache
+
+
+async def test_browser_test_calls_stream_sentences_and_keep_the_session(client: AsyncClient, monkeypatch):
+    from app.services import test_sessions
+
+    call_id = await _agent_and_call(client, slug="stream-test-co")
+    async with session_scope() as db:
+        call = await db.get(Call, call_id)
+        tenant_id, agent_id = str(call.tenant_id), str(call.ai_agent_id)
+    sid, _token = await test_sessions.create({"tenant_id": tenant_id, "agent_id": agent_id, "nodes": [], "edges": []})
+    monkeypatch.setattr(agent_engine, "chat_completion_stream", _fake_stream([_content("Sure, ", "I can help. ", "What time?")]))
+
+    resp = await client.post(f"/api/v1/internal/test-calls/{sid}/turn/stream", headers=_internal(), json={"transcript": "Booking please"})
+    assert resp.status_code == 200, resp.text
+    events = [json.loads(line) for line in resp.text.splitlines() if line]
+    assert [e["text"] for e in events if e["type"] == "sentence"] == ["Sure, I can help.", "What time?"]
+    done = events[-1]
+    assert done["type"] == "done" and done["reply_text"] == "Sure, I can help. What time?"
+    assert [e["type"] for e in done["events"]] == ["llm"] and done["latency_ms"] >= 0
+    saved = await test_sessions.load(sid)
+    assert [m["content"] for m in saved["history"]] == ["Booking please", "Sure, I can help. What time?"]
+    assert saved["history"][-1]["id"] == done["reply_message_id"]
+
+    missing = await client.post("/api/v1/internal/test-calls/nope/turn/stream", headers=_internal(), json={"transcript": "x"})
+    assert missing.status_code == 404

@@ -102,7 +102,7 @@ def quote_call(
     cost_multiplier: float,
     from_number: str | None,
     to_number: str | None,
-    exotel_numbers: set[str],
+    vobiz_numbers: set[str],
     inbound_rate: int,
     outbound_rate: int,
     own_line_paise: int,
@@ -117,7 +117,7 @@ def quote_call(
         return 0, ""
     multiplier = float(cost_multiplier)
     own_line = from_number == "web" or bool(
-        exotel_numbers and (from_number in exotel_numbers or to_number in exotel_numbers)
+        vobiz_numbers and (from_number in vobiz_numbers or to_number in vobiz_numbers)
     )
     premium = f" x {multiplier:g} (premium provider)" if multiplier not in (0, 1) else ""
 

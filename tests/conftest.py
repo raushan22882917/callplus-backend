@@ -87,13 +87,13 @@ def _meta_accepts_details(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _exotel_accepts_details(monkeypatch):
-    """Tests save made-up Exotel details; the live Exotel check has its own tests."""
+def _vobiz_accepts_details(monkeypatch):
+    """Tests save made-up Vobiz details; the live Vobiz check has its own tests."""
 
     async def ok(**_kw):
         return None
 
-    monkeypatch.setattr("app.services.exotel.check_credentials", ok)
+    monkeypatch.setattr("app.services.vobiz.check_credentials", ok)
 
 
 @pytest.fixture(autouse=True)

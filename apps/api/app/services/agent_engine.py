@@ -993,8 +993,11 @@ async def _run_tool_loop_stream(
     tool_ctx: ToolContext,
     sarvam_api_key: "str | LlmEndpoint | None",
     reasoning_effort: str | None,
+    executor: ToolExecutor = execute_tool,
+    on_event: EventHook | None = None,
 ) -> AsyncIterator[tuple]:
-    """Streaming twin of _run_tool_loop for live calls. Yields ("sentence", text)
+    """Streaming twin of _run_tool_loop for live calls (and, with `executor` and
+    `on_event`, for browser test calls, exactly as _run_tool_loop takes them). Yields ("sentence", text)
     the moment each sentence of the reply is complete, then one
     ("done", reply_text, transfer_requested, transfer_reason).
 
@@ -1012,6 +1015,7 @@ async def _run_tool_loop_stream(
         for _ in range(MAX_TOOL_ITERATIONS):
             streamer = SentenceStreamer()
             final: dict = {}
+            started = time.perf_counter()
             async for event in chat_completion_stream(
                 messages=messages,
                 tools=llm_tools or None,
@@ -1027,6 +1031,14 @@ async def _run_tool_loop_stream(
             for sentence in streamer.flush():
                 spoken.append(sentence)
                 yield ("sentence", sentence)
+            if on_event:
+                on_event(
+                    {
+                        "type": "llm",
+                        "ms": round((time.perf_counter() - started) * 1000),
+                        "usage": final.get("usage") or {},
+                    }
+                )
 
             tool_calls = final.get("tool_calls") or []
             if not tool_calls:
@@ -1042,7 +1054,18 @@ async def _run_tool_loop_stream(
                     arguments = json.loads(function.get("arguments") or "{}")
                 except ValueError:
                     arguments = {}
-                result = await execute_tool(function["name"], tool_ctx, arguments)
+                tool_started = time.perf_counter()
+                result = await executor(function["name"], tool_ctx, arguments)
+                if on_event:
+                    on_event(
+                        {
+                            "type": "tool",
+                            "name": function["name"],
+                            "arguments": arguments,
+                            "result": result,
+                            "ms": round((time.perf_counter() - tool_started) * 1000),
+                        }
+                    )
                 logger.info(
                     "tool %s args=%s -> %s",
                     function["name"],

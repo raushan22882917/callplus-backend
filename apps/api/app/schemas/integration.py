@@ -49,22 +49,15 @@ class SetProviderModeRequest(BaseModel):
     mode: Literal["own", "managed"] | None = None
 
 
-class ConnectExotelRequest(BaseModel):
-    account_sid: str = Field(min_length=1, max_length=64)
-    api_key: str = Field(min_length=1, max_length=200)
-    api_token: str = Field(min_length=1, max_length=400)
-    # The region on Exotel's API Settings page: Singapore api.exotel.com, Mumbai api.in.exotel.com.
-    subdomain: str = Field(default="api.exotel.com", max_length=64)
+class ConnectVobizRequest(BaseModel):
+    auth_id: str = Field(min_length=1, max_length=64)
+    auth_token: str = Field(min_length=1, max_length=400)
 
 
-class ExotelOutboundRequest(BaseModel):
-    # The App ID of the Exotel flow (with the Voicebot step) that outbound calls run when answered.
-    app_id: str = Field(min_length=1, max_length=20)
-
-
-class ExotelSetup(BaseModel):
-    """What the person pastes into their Exotel flow; the address is shown only when created."""
+class VobizSetup(BaseModel):
+    """What the person sets as their Vobiz Answer URL; the stream address is shown only when created."""
 
     integration: IntegrationRead
     stream_url: str
+    answer_url: str
     steps: list[str]

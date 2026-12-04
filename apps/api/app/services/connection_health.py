@@ -30,7 +30,7 @@ from app.integrations.credentials import _connected_integration, get_email_sende
 from app.integrations.oauth.errors import OAuthError
 from app.integrations.oauth.tokens import get_valid_access_token, list_connections
 from app.integrations.whatsapp import _graph_url
-from app.services import exotel as exotel_service
+from app.services import vobiz as vobiz_service
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -94,15 +94,15 @@ def _email_sender(creds: "email_providers.EmailApiCredentials") -> Probe:
     return probe
 
 
-def _exotel(creds: dict) -> Probe:
+def _vobiz(creds: dict) -> Probe:
     async def probe() -> tuple[str, str]:
         try:
-            await exotel_service.check_credentials(
-                subdomain=creds["subdomain"], account_sid=creds["account_sid"], api_key=creds["api_key"], api_token=creds["api_token"]
+            await vobiz_service.check_credentials(
+                auth_id=creds["auth_id"], auth_token=creds["auth_token"]
             )
-        except exotel_service.ExotelError as exc:
+        except vobiz_service.VobizError as exc:
             return classify(exc)
-        return WORKING, "Exotel accepted these details."
+        return WORKING, "Vobiz accepted these details."
 
     return probe
 
@@ -190,9 +190,9 @@ async def _jobs(db: AsyncSession, tenant_id: uuid.UUID) -> tuple[dict[str, Probe
     if sender is not None:
         probes["email_sender"] = _email_sender(sender)
 
-    creds = await exotel_service.get_credentials(db, tenant_id)
+    creds = await vobiz_service.get_credentials(db, tenant_id)
     if creds is not None:
-        probes["exotel"] = _exotel(creds)
+        probes["vobiz"] = _vobiz(creds)
 
     for provider, check, errors in (
         ("sarvam", sarvam_client.check_api_key, (sarvam_client.SarvamAPIError,)),

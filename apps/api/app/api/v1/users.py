@@ -30,7 +30,7 @@ from app.services import plans
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import joinedload
+from sqlalchemy.orm import joinedload, selectinload
 
 from packages.database.models import MembershipStatus, Role, TenantUser, User
 
@@ -82,6 +82,35 @@ async def list_team_members(
     ]
 
 
+def _is_owner(ctx: RequestContext) -> bool:
+    return ctx.is_platform_admin or ctx.role_name == "OWNER"
+
+
+async def _grantable_role(db: AsyncSession, ctx: RequestContext, role_name: str) -> Role:
+    """The role named, if the caller may hand it out: only owners grant OWNER, and
+    nobody grants a role carrying permissions they do not hold themselves."""
+    role = (
+        await db.execute(
+            select(Role)
+            .where(
+                Role.name == role_name,
+                (Role.tenant_id == ctx.tenant_id) | (Role.tenant_id.is_(None)),
+            )
+            .options(selectinload(Role.permissions))
+        )
+    ).scalar_one_or_none()
+    if role is None:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Unknown role: {role_name}")
+    if role.name == "OWNER" and not _is_owner(ctx):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only an owner can make someone an owner")
+    not_held = sorted(p.code for p in role.permissions if not ctx.has_permission(p.code))
+    if not_held:
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN, f"You cannot grant a role with permissions you lack: {not_held}"
+        )
+    return role
+
+
 @router.post(
     "/users/invite", response_model=InviteUserResponse, status_code=status.HTTP_201_CREATED
 )
@@ -91,16 +120,7 @@ async def invite_user(
     db: AsyncSession = Depends(get_db),
 ) -> InviteUserResponse:
     await plans.ensure_can_create(db, ctx.tenant_id, "team_members")
-    role = (
-        await db.execute(
-            select(Role).where(
-                Role.name == payload.role_name,
-                (Role.tenant_id == ctx.tenant_id) | (Role.tenant_id.is_(None)),
-            )
-        )
-    ).scalar_one_or_none()
-    if role is None:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Unknown role: {payload.role_name}")
+    role = await _grantable_role(db, ctx, payload.role_name)
 
     user = (
         await db.execute(select(User).where(User.email == payload.email.lower()))
@@ -211,6 +231,8 @@ async def update_team_member(
     membership = result.unique().scalar_one_or_none()
     if membership is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Team member not found")
+    if membership.role.name == "OWNER" and not _is_owner(ctx):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only an owner can change an owner")
 
     is_currently_active_owner = (
         membership.role.name == "OWNER" and membership.status == MembershipStatus.ACTIVE
@@ -229,16 +251,7 @@ async def update_team_member(
             )
 
     if payload.role_name is not None:
-        role = (
-            await db.execute(
-                select(Role).where(
-                    Role.name == payload.role_name,
-                    (Role.tenant_id == ctx.tenant_id) | (Role.tenant_id.is_(None)),
-                )
-            )
-        ).scalar_one_or_none()
-        if role is None:
-            raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Unknown role: {payload.role_name}")
+        role = await _grantable_role(db, ctx, payload.role_name)
         membership.role_id = role.id
         membership.role = role
 

@@ -19,7 +19,7 @@ from datetime import UTC, datetime
 from app.core.audit import log_audit_event
 from app.core.config import get_settings
 from app.integrations.email_client import send_email
-from app.services import exotel, plans
+from app.services import vobiz as vobiz_service, plans
 from fastapi import HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -34,18 +34,13 @@ STATUSES = (PENDING, ASSIGNED, DECLINED, CANCELLED)
 _INDIAN_E164 = re.compile(r"^\+91\d{10}$")
 
 
-def setup_steps(stream_url: str | None) -> list[str]:
-    address = stream_url or "the stream address shown here (set EXOTEL_PLATFORM_STREAM_KEY first)"
+def setup_steps(stream_url: str | None, answer_url: str | None = None) -> list[str]:
+    address = answer_url or "the Answer URL shown here (set VOBIZ_PLATFORM_STREAM_KEY first)"
     return [
-        "In the platform's Exotel account, open App Bazaar and create one flow for every ExoPhone "
-        "CallPlus provides.",
-        f"Add a Voicebot applet with this URL: {address}. Keep the sample rate at 8000.",
-        "Add a Hangup applet after the Voicebot applet.",
-        "Attach every ExoPhone you will assign to workspaces to this flow.",
-        "Copy the flow's App ID (next to it in App Bazaar) into EXOTEL_PLATFORM_APP_ID on the "
-        "server, so AI calls can go out from these numbers.",
-        "To record calls, turn on recording in the flow (each workspace's recording setting "
-        "still decides whether the recording is kept).",
+        "In console.vobiz.ai, create an Application for CallPlus's platform numbers.",
+        f"Set the Application's Answer URL (Method: POST) to {address}. Keep it secret: "
+        "it carries the platform's stream key, and calls without it are hung up.",
+        "Attach every Vobiz phone number you will assign to workspaces to this Application.",
     ]
 
 
@@ -99,7 +94,7 @@ async def _notify_requester(
 
 
 def normalise(raw: str) -> str:
-    e164 = exotel.to_e164(raw)
+    e164 = vobiz_service.to_e164(raw)
     if not _INDIAN_E164.match(e164):
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_ENTITY, "Give an Indian number such as +918000000002."
@@ -107,11 +102,11 @@ def normalise(raw: str) -> str:
     return e164
 
 
-async def platform_exophones() -> tuple[list[str] | None, str | None]:
-    """(ExoPhones on the platform's Exotel account, None if they could not be read; the reason)."""
+async def platform_vobiz_numbers() -> tuple[list[str] | None, str | None]:
+    """(Numbers on the platform's Vobiz account, None if they could not be read; the reason)."""
     try:
-        return [n["e164"] for n in await exotel.list_platform_numbers()], None
-    except exotel.ExotelError as exc:
+        return [n["e164"] for n in await vobiz_service.list_platform_numbers()], None
+    except vobiz_service.VobizError as exc:
         return None, str(exc)
 
 
@@ -127,21 +122,21 @@ async def assign_number(
     """Creates the platform-owned number in this workspace after every check, and an audit event.
     Does not commit. The number must be on the platform's Exotel account; when Exotel cannot be
     reached it must at least be a well-formed +91 number."""
-    if not exotel.platform_configured():
+    if not vobiz_service.platform_configured():
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_ENTITY,
-            "The platform's Exotel account is not configured. Missing: "
-            + ", ".join(exotel.platform_missing()),
+            "The platform's Vobiz account is not configured. Missing: "
+            + ", ".join(vobiz_service.platform_missing()),
         )
     e164 = normalise(e164)
-    available, reason = await platform_exophones()
+    available, reason = await platform_vobiz_numbers()
     if available is not None and e164 not in available:
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_ENTITY,
-            "That number is not on the platform's Exotel account.",
+            "That number is not on the platform's Vobiz account.",
         )
     if available is None:
-        logger.warning("assigning %s without checking Exotel's list: %s", e164, reason)
+        logger.warning("assigning %s without checking Vobiz's list: %s", e164, reason)
     taken = (
         await db.execute(select(PhoneNumber.id).where(PhoneNumber.e164_number == e164))
     ).first()
@@ -164,7 +159,7 @@ async def assign_number(
     number = PhoneNumber(
         tenant_id=tenant.id,
         e164_number=e164,
-        provider=exotel.PROVIDER,
+        provider=vobiz_service.PROVIDER,
         platform_owned=True,
         ai_agent_id=ai_agent_id,
     )
@@ -184,7 +179,7 @@ async def assign_number(
         extra={
             "e164": e164,
             "request_id": str(request_id) if request_id else None,
-            "checked_against_exotel": available is not None,
+            "checked_against_vobiz": available is not None,
             "by_platform_admin": True,
         },
     )

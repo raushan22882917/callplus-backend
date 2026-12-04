@@ -20,6 +20,7 @@ import logging
 import re
 import time
 import uuid
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 
 from app.integrations.credentials import get_llm_key
@@ -31,6 +32,7 @@ from app.services.agent_engine import (
     VOICE_STYLE_RULES,
     _enabled_tools_for_agent,
     _run_tool_loop,
+    _run_tool_loop_stream,
     actions_note,
     caller_context,
     clean_for_speech,
@@ -202,7 +204,21 @@ class TestTurn:
     ended: bool
 
 
-async def run_test_turn(
+@dataclass
+class _TestPrep:
+    started: float
+    api_key: object
+    messages: list[dict]
+    llm_tools: list[dict]
+    tool_ctx: ToolContext
+    guardrail_rules: list
+    events: list[dict]
+    usage: dict
+    on_event: object
+    executor: object
+
+
+async def _prepare_test_turn(
     *,
     db: AsyncSession,
     agent: AIAgent,
@@ -211,15 +227,9 @@ async def run_test_turn(
     history: list[dict],
     variables: TestVariables,
     voice: bool,
-    start_node_id: str | None = None,
-    previous_node_id: str | None = None,
-    track: bool = True,
-    prior_actions: list[str] | None = None,
-) -> TestTurn:
-    """One agent reply to `history` (whose last message is the caller's).
-
-    track=False skips the step tracker so the reply comes back at live-call speed;
-    the Flow Studio then asks for the node separately (POST .../test-track)."""
+    start_node_id: str | None,
+    prior_actions: list[str] | None,
+) -> _TestPrep:
     started = time.perf_counter()
     api_key = await get_llm_key(db, agent.tenant_id)
     events: list[dict] = []
@@ -241,40 +251,109 @@ async def run_test_turn(
         events.append({"type": "tool_mode", "name": name, "mode": "simulated"})
         # Mirror the live duplicate guard: the same booking twice in one call is one ticket.
         done = describe_action(name, args)
-        if name == "create_ticket" and done and done.lower() in {a.lower() for a in [*(prior_actions or []), *done_this_turn]}:
-            return {"ticket_id": "TEST-EXISTING", "status": "open", "already_created": True, "note": "This was already booked earlier in this conversation; nothing new was created."}
+        if (
+            name == "create_ticket"
+            and done
+            and done.lower() in {a.lower() for a in [*(prior_actions or []), *done_this_turn]}
+        ):
+            return {
+                "ticket_id": "TEST-EXISTING",
+                "status": "open",
+                "already_created": True,
+                "note": "This was already booked earlier in this conversation; nothing new was created.",
+            }
         if done:
             done_this_turn.append(done)
         return _simulated_tool_result(name, args, variables)
 
     guardrail_rules = await guardrails.load_rules(db, agent.tenant_id, agent.id)
-    messages = [{"role": "system", "content": build_system_prompt(nodes, edges, voice=voice, start_node_id=start_node_id, variables=variables, guardrail_rules=guardrail_rules) + actions_note(prior_actions or [])}, *history[-MAX_TEST_HISTORY:]]
+    messages = [
+        {
+            "role": "system",
+            "content": build_system_prompt(
+                nodes,
+                edges,
+                voice=voice,
+                start_node_id=start_node_id,
+                variables=variables,
+                guardrail_rules=guardrail_rules,
+            )
+            + actions_note(prior_actions or []),
+        },
+        *history[-MAX_TEST_HISTORY:],
+    ]
     if voice:
         messages = with_language_hint(messages, agent.language)
     llm_tools = await _enabled_tools_for_agent(db, agent.id)
-    tool_ctx = ToolContext(db=db, tenant_id=agent.tenant_id, agent_id=agent.id, call_id=None, conversation_id=None, customer_id=None)
-    reply, transfer, _reason = await _run_tool_loop(
-        messages=messages, llm_tools=llm_tools, tool_ctx=tool_ctx, sarvam_api_key=api_key, executor=executor, on_event=on_event,
-        reasoning_effort="low" if voice else None,
+    tool_ctx = ToolContext(
+        db=db,
+        tenant_id=agent.tenant_id,
+        agent_id=agent.id,
+        call_id=None,
+        conversation_id=None,
+        customer_id=None,
     )
+    return _TestPrep(
+        started,
+        api_key,
+        messages,
+        llm_tools,
+        tool_ctx,
+        guardrail_rules,
+        events,
+        usage,
+        on_event,
+        executor,
+    )
+
+
+async def _finish_test_turn(
+    prep: _TestPrep,
+    *,
+    reply: str,
+    transfer: bool,
+    nodes: list[dict],
+    history: list[dict],
+    voice: bool,
+    start_node_id: str | None,
+    previous_node_id: str | None,
+    track: bool,
+    check_guardrails: bool,
+) -> TestTurn:
+    events = prep.events
     if voice:
         reply = clean_for_speech(reply) or "Sorry, could you say that again?"
-    if guardrail_rules:
+    if check_guardrails and prep.guardrail_rules:
         last_caller = next((m["content"] for m in reversed(history) if m.get("role") == "user"), "")
         verdict = guardrails.check_reply(
-            guardrail_rules,
+            prep.guardrail_rules,
             last_caller,
             reply,
-            grounding_text="\n".join(str(m.get("content") or "") for m in messages if m.get("role") == "tool"),
+            grounding_text="\n".join(
+                str(m.get("content") or "") for m in prep.messages if m.get("role") == "tool"
+            ),
             transfer_requested=transfer,
         )
         if not verdict.ok:
             reply, transfer = verdict.reply_text, verdict.transfer_requested
-            events.append({"type": "guardrail", "violations": [{"kind": v.kind, "action": v.action, "excerpt": v.excerpt} for v in verdict.violations]})
-    agent_ms = round((time.perf_counter() - started) * 1000)
+            events.append(
+                {
+                    "type": "guardrail",
+                    "violations": [
+                        {"kind": v.kind, "action": v.action, "excerpt": v.excerpt}
+                        for v in verdict.violations
+                    ],
+                }
+            )
+    agent_ms = round((time.perf_counter() - prep.started) * 1000)
 
     tracked = (
-        await track_step(nodes, [*history, {"role": "assistant", "content": reply}], api_key, previous_node_id or start_node_id)
+        await track_step(
+            nodes,
+            [*history, {"role": "assistant", "content": reply}],
+            prep.api_key,
+            previous_node_id or start_node_id,
+        )
         if track
         else {"node_id": None, "reason": ""}
     )
@@ -285,9 +364,134 @@ async def run_test_turn(
         node_reason=tracked["reason"],
         events=events,
         latency_ms=agent_ms,
-        usage=usage,
+        usage=prep.usage,
         transfer=transfer,
         ended=transfer or (node is not None and node.get("type") == "end"),
+    )
+
+
+async def run_test_turn(
+    *,
+    db: AsyncSession,
+    agent: AIAgent,
+    nodes: list[dict],
+    edges: list[dict],
+    history: list[dict],
+    variables: TestVariables,
+    voice: bool,
+    start_node_id: str | None = None,
+    previous_node_id: str | None = None,
+    track: bool = True,
+    prior_actions: list[str] | None = None,
+) -> TestTurn:
+    """One agent reply to `history` (whose last message is the caller's).
+
+    track=False skips the step tracker so the reply comes back at live-call speed;
+    the Flow Studio then asks for the node separately (POST .../test-track)."""
+    prep = await _prepare_test_turn(
+        db=db,
+        agent=agent,
+        nodes=nodes,
+        edges=edges,
+        history=history,
+        variables=variables,
+        voice=voice,
+        start_node_id=start_node_id,
+        prior_actions=prior_actions,
+    )
+    reply, transfer, _reason = await _run_tool_loop(
+        messages=prep.messages,
+        llm_tools=prep.llm_tools,
+        tool_ctx=prep.tool_ctx,
+        sarvam_api_key=prep.api_key,
+        executor=prep.executor,
+        on_event=prep.on_event,
+        reasoning_effort="low" if voice else None,
+    )
+    return await _finish_test_turn(
+        prep,
+        reply=reply,
+        transfer=transfer,
+        nodes=nodes,
+        history=history,
+        voice=voice,
+        start_node_id=start_node_id,
+        previous_node_id=previous_node_id,
+        track=track,
+        check_guardrails=True,
+    )
+
+
+async def run_test_turn_stream(
+    *,
+    db: AsyncSession,
+    agent: AIAgent,
+    nodes: list[dict],
+    edges: list[dict],
+    history: list[dict],
+    variables: TestVariables,
+    start_node_id: str | None = None,
+    previous_node_id: str | None = None,
+    prior_actions: list[str] | None = None,
+) -> AsyncIterator[tuple]:
+    """A voice test turn that streams like a live call: yields ("sentence", text) as the reply is
+    written, then ("result", TestTurn). An agent with guardrail rules is not streamed, as on a live
+    call: a rule can replace the finished reply, which cannot be unsaid."""
+    prep = await _prepare_test_turn(
+        db=db,
+        agent=agent,
+        nodes=nodes,
+        edges=edges,
+        history=history,
+        variables=variables,
+        voice=True,
+        start_node_id=start_node_id,
+        prior_actions=prior_actions,
+    )
+    common = dict(
+        nodes=nodes,
+        history=history,
+        voice=True,
+        start_node_id=start_node_id,
+        previous_node_id=previous_node_id,
+        track=False,
+    )
+    if prep.guardrail_rules:
+        reply, transfer, _reason = await _run_tool_loop(
+            messages=prep.messages,
+            llm_tools=prep.llm_tools,
+            tool_ctx=prep.tool_ctx,
+            sarvam_api_key=prep.api_key,
+            executor=prep.executor,
+            on_event=prep.on_event,
+            reasoning_effort="low",
+        )
+        yield (
+            "result",
+            await _finish_test_turn(
+                prep, reply=reply, transfer=transfer, check_guardrails=True, **common
+            ),
+        )
+        return
+    reply, transfer = "", False
+    async for event in _run_tool_loop_stream(
+        messages=prep.messages,
+        llm_tools=prep.llm_tools,
+        tool_ctx=prep.tool_ctx,
+        sarvam_api_key=prep.api_key,
+        reasoning_effort="low",
+        executor=prep.executor,
+        on_event=prep.on_event,
+    ):
+        if event[0] == "sentence":
+            yield event
+        else:
+            _, reply, transfer, _reason = event
+    yield (
+        "result",
+        await _finish_test_turn(
+            prep, reply=reply, transfer=transfer, check_guardrails=False, **common
+        ),
     )
 
 

@@ -20,21 +20,19 @@ class Settings(BaseSettings):
 
     jwt_secret_key: str = "change-me-in-production"
     jwt_algorithm: str = "HS256"
-    # Signs Exotel status callbacks. Separate from the login key so a leaked
+    # Signs Vobiz answer/status callbacks. Separate from the login key so a leaked
     # callback secret cannot mint session tokens. Local and test fall back to
     # the JWT secret when this is empty; production must set its own.
-    exotel_webhook_secret: str = ""
-    # The platform's own Exotel account. A super admin assigns its ExoPhones to workspaces
-    # (app/services/platform_numbers.py); calls on them use these details instead of the
-    # workspace's own Exotel account. Configured only when all six are set.
-    exotel_platform_subdomain: str = ""
-    exotel_platform_account_sid: str = ""
-    exotel_platform_api_key: str = ""
-    exotel_platform_api_token: str = ""
-    # App ID of the platform account's outbound flow (the number next to it in App Bazaar).
-    exotel_platform_app_id: str = ""
-    # A random secret: the platform flow's Voicebot URL is wss://<realtime>/ws/exotel?k=<this>.
-    exotel_platform_stream_key: str = ""
+    vobiz_webhook_secret: str = ""
+    # The platform's own Vobiz account (https://www.vobiz.ai/docs/introduction).
+    vobiz_api_base_url: str = "https://api.vobiz.ai"
+    vobiz_platform_auth_id: str = ""
+    vobiz_platform_auth_token: str = ""
+    # A random secret: the platform stream URL is wss://<realtime>/ws/vobiz?k=<this>.
+    vobiz_platform_stream_key: str = ""
+    # Shared demo test number: capped at 1 call (max 60s) per workspace.
+    demo_test_number: str = "+918064264631"
+    demo_test_max_seconds: int = 60
     access_token_expire_minutes: int = 30
     refresh_token_expire_days: int = 14
 
@@ -281,13 +279,13 @@ class Settings(BaseSettings):
         problems: list[str] = []
         if self.jwt_secret_key in _INSECURE_JWT or len(self.jwt_secret_key) < 32:
             problems.append("JWT_SECRET_KEY must be a random value of at least 32 characters")
-        if self.exotel_webhook_secret in _INSECURE_JWT or len(self.exotel_webhook_secret) < 24:
+        if self.vobiz_webhook_secret in _INSECURE_JWT or len(self.vobiz_webhook_secret) < 24:
             problems.append(
-                "EXOTEL_WEBHOOK_SECRET must be a random value of at least 24 characters, "
+                "VOBIZ_WEBHOOK_SECRET must be a random value of at least 24 characters, "
                 "different from JWT_SECRET_KEY"
             )
-        if self.exotel_webhook_secret and self.exotel_webhook_secret == self.jwt_secret_key:
-            problems.append("EXOTEL_WEBHOOK_SECRET must not be the same value as JWT_SECRET_KEY")
+        if self.vobiz_webhook_secret and self.vobiz_webhook_secret == self.jwt_secret_key:
+            problems.append("VOBIZ_WEBHOOK_SECRET must not be the same value as JWT_SECRET_KEY")
         if self.encryption_key == _PUBLIC_ENCRYPTION_KEY:
             problems.append("ENCRYPTION_KEY is the public dev key; generate a real Fernet key")
         if self.internal_service_token in _INSECURE_JWT or len(self.internal_service_token) < 24:

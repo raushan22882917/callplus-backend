@@ -7,6 +7,8 @@ and simulated tools, and nothing is written to Call/Conversation/Message.
 Shapes match the live-call endpoints, plus the test timeline fields.
 """
 
+import json
+import logging
 import uuid
 
 from app.core.deps import get_db
@@ -15,13 +17,22 @@ from app.integrations.credentials import get_sarvam_api_key, speech_settings
 from app.integrations.providers import call_language
 from app.integrations.sarvam import SarvamAPIError
 from app.services import test_sessions
-from app.services.test_engine import TestVariables, actions_from_events, opening_line, run_test_turn
+from app.services.test_engine import (
+    TestVariables,
+    actions_from_events,
+    opening_line,
+    run_test_turn,
+    run_test_turn_stream,
+)
 from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from packages.database.models import AIAgent
-from packages.database.session import set_tenant_context
+from packages.database.session import session_scope, set_tenant_context
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/internal/test-calls", tags=["internal"], dependencies=[Depends(require_internal_service)])
 
@@ -72,31 +83,21 @@ class TurnIn(BaseModel):
     transcript: str
 
 
-@router.post("/{sid}/turn")
-async def test_call_turn(sid: str, payload: TurnIn, db: AsyncSession = Depends(get_db)) -> dict:
-    data = await _session(sid)
-    agent = await _agent(db, data)
-    history = data.get("history") or []
-    history.append({"role": "user", "content": payload.transcript})
-    try:
-        r = await run_test_turn(
-            db=db,
-            agent=agent,
-            nodes=data.get("nodes") or [],
-            edges=data.get("edges") or [],
-            history=[{"role": m["role"], "content": m["content"]} for m in history],
-            variables=TestVariables.from_dict(data.get("variables")),
-            voice=True,
-            start_node_id=data.get("start_node_id"),
-            previous_node_id=data.get("current_node_id"),
-            track=False,  # live-call speed; the browser asks for the node separately
-            prior_actions=data.get("actions") or [],
-        )
-    except SarvamAPIError as exc:
-        r = None
-        failure = str(exc)
-    else:
-        failure = None
+def _turn_kwargs(data: dict, history: list[dict]) -> dict:
+    return dict(
+        nodes=data.get("nodes") or [],
+        edges=data.get("edges") or [],
+        history=[{"role": m["role"], "content": m["content"]} for m in history],
+        variables=TestVariables.from_dict(data.get("variables")),
+        start_node_id=data.get("start_node_id"),
+        previous_node_id=data.get("current_node_id"),
+        prior_actions=data.get("actions") or [],
+    )
+
+
+async def _save_turn(sid: str, data: dict, history: list[dict], r, failure: str | None) -> dict:
+    """Stores the reply in the test session and shapes the gateway's response (the same for the
+    plain and the streaming endpoint)."""
     if r is None:
         reply = "I could not reach the language model."
         history.append({"role": "assistant", "content": reply, "id": uuid.uuid4().hex})
@@ -131,6 +132,62 @@ async def test_call_turn(sid: str, payload: TurnIn, db: AsyncSession = Depends(g
     }
 
 
+@router.post("/{sid}/turn")
+async def test_call_turn(sid: str, payload: TurnIn, db: AsyncSession = Depends(get_db)) -> dict:
+    data = await _session(sid)
+    agent = await _agent(db, data)
+    history = data.get("history") or []
+    history.append({"role": "user", "content": payload.transcript})
+    try:
+        r = await run_test_turn(
+            db=db,
+            agent=agent,
+            voice=True,
+            track=False,  # live-call speed; the browser asks for the node separately
+            **_turn_kwargs(data, history),
+        )
+    except SarvamAPIError as exc:
+        return await _save_turn(sid, data, history, None, str(exc))
+    return await _save_turn(sid, data, history, r, None)
+
+
+@router.post("/{sid}/turn/stream")
+async def test_call_turn_stream(sid: str, payload: TurnIn) -> StreamingResponse:
+    """The streaming twin of POST /{sid}/turn, in the same newline-delimited JSON as a live call's
+    /calls/{id}/turn/stream, so a browser test speaks each sentence as it is written, as a phone
+    call does, and its timings match."""
+    data = await _session(sid)
+    history = data.get("history") or []
+    history.append({"role": "user", "content": payload.transcript})
+
+    async def events():
+        try:
+            async with session_scope() as db:
+                agent = await _agent(db, data)
+                result = None
+                async for kind, *rest in run_test_turn_stream(
+                    db=db, agent=agent, **_turn_kwargs(data, history)
+                ):
+                    if kind == "sentence":
+                        yield _line({"type": "sentence", "text": rest[0]})
+                    else:
+                        result = rest[0]
+            yield _line({"type": "done", **await _save_turn(sid, data, history, result, None)})
+        except HTTPException as exc:
+            yield _line({"type": "error", "status": exc.status_code, "detail": str(exc.detail)})
+        except Exception:
+            logger.exception("streaming test turn failed for session %s", sid)
+            yield _line({"type": "error", "status": 500, "detail": "turn failed"})
+
+    return StreamingResponse(
+        events(), media_type="application/x-ndjson", headers={"Cache-Control": "no-store"}
+    )
+
+
+def _line(event: dict) -> bytes:
+    return (json.dumps(event, ensure_ascii=False) + "\n").encode("utf-8")
+
+
 @router.delete("/{sid}/messages/{message_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def test_call_retract(sid: str, message_id: str) -> None:
     """The caller talked over this reply: drop it so history matches what they heard."""
@@ -151,6 +208,10 @@ class EndIn(BaseModel):
 async def test_call_end(sid: str, payload: EndIn) -> dict:
     data = await test_sessions.load(sid)
     if data:
-        data["ended"] = {"status": payload.status, "action": payload.action, "reason": payload.reason}
+        data["ended"] = {
+            "status": payload.status,
+            "action": payload.action,
+            "reason": payload.reason,
+        }
         await test_sessions.save(sid, data)
     return {"ok": True}

@@ -22,7 +22,7 @@ from datetime import UTC, datetime, timedelta
 from app.core.config import get_settings
 from app.services import plans, wallet
 from app.services.platform_usage import aggregate_usage
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from packages.database.models import PackPurchase, Tenant
@@ -287,13 +287,8 @@ async def too_many_open_orders(db: AsyncSession, tenant_id: uuid.UUID) -> bool:
 
 
 async def _next_invoice_number(db: AsyncSession, when: datetime) -> str:
-    fy = wallet.financial_year(when)
-    # One at a time per financial year, so two payments cannot take the same number. Packs have their own series.
-    await db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": f"pack-invoice-{fy}"})
-    last = (
-        await db.execute(select(func.count(PackPurchase.id)).where(PackPurchase.invoice_number.like(f"CPK/{fy}/%")))
-    ).scalar_one()
-    return f"CPK/{fy}/{last + 1:06d}"
+    # Packs have their own series, shared by every workspace.
+    return await wallet.next_in_series(db, PackPurchase.invoice_number, f"CPK/{wallet.financial_year(when)}/")
 
 
 async def credit_purchase(db: AsyncSession, purchase: PackPurchase, payment_id: str) -> bool:

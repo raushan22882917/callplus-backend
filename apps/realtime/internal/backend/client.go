@@ -180,9 +180,11 @@ func (c *Client) TurnStream(callID, transcript, callerLanguage string, onSentenc
 	}
 }
 
-// CanStream is false for browser test sessions: the backend's test engine
-// simulates tools and has no streaming variant.
-func (c *Client) CanStream() bool { return c.callsPath == "calls" }
+// CanStream: phone calls and browser test sessions both have a streaming turn
+// endpoint, so a test speaks each sentence as it is written, exactly as a phone
+// call does, and its timings match. A backend without it (an older deploy)
+// fails before any speech and the session falls back to the plain Turn.
+func (c *Client) CanStream() bool { return c.callsPath == "calls" || c.callsPath == "test-calls" }
 
 // RetractReply deletes an AI reply the caller never heard (they spoke over it),
 // keeping the transcript and the LLM's history truthful.

@@ -14,7 +14,7 @@ from app.integrations.channel_senders import ChannelSendError, new_message_id
 from app.integrations.credentials import get_email_sender
 from app.integrations.email_client import send_email
 from app.integrations.whatsapp import WhatsAppAPIError, send_template_message
-from app.services import dialer, email_compliance, email_tracking, exotel, plans, privacy, telephony_plus, whatsapp_consent
+from app.services import dialer, email_compliance, email_tracking, plans, privacy, telephony_plus, vobiz, whatsapp_consent
 from app.services.cost_controls import SpendGuardError, guard_outbound
 from app.services.webhooks import enqueue_webhook_event
 from app.worker.celery_app import celery_app
@@ -177,7 +177,7 @@ async def _run_campaign(campaign_id: str) -> None:
                     break
                 except (
                     WhatsAppAPIError,
-                    exotel.ExotelError,
+                    vobiz.VobizError,
                     ChannelSendError,
                 ) as exc:
                     if attempts >= settings.campaign_max_send_attempts:
@@ -210,7 +210,7 @@ def campaign_mission(campaign: Campaign) -> dict | None:
 async def _place_campaign_call(db, campaign: Campaign, phone_number, customer: Customer) -> Call:
     if phone_number is None:
         raise ValueError("no phone number assigned to this campaign's AI agent")
-    chosen = await exotel.prefer_indian_cli(
+    chosen = await vobiz.prefer_indian_cli(
         db, campaign.tenant_id, customer.phone, phone_number.e164_number
     )
     if chosen and chosen != phone_number.e164_number:
@@ -239,8 +239,8 @@ async def _place_campaign_call(db, campaign: Campaign, phone_number, customer: C
     await db.flush()
 
     try:
-        call_sid = await exotel.place_outbound_call(db, call)
-    except exotel.ExotelError:
+        call_sid = await vobiz.place_outbound_call(db, call)
+    except vobiz.VobizError:
         # Don't leave a phantom QUEUED row behind; a retry makes a fresh one.
         call.status = CallStatus.FAILED
         raise
@@ -335,7 +335,7 @@ async def _run_dialer_pass(db, campaign: Campaign, ds, phone_number) -> None:
             contact.status = CampaignContactStatus.FAILED
             contact.result = {"error": str(exc), "attempts": state.attempts}
             continue
-        except exotel.ExotelError:
+        except vobiz.VobizError:
             await telephony_plus.record_disposition(
                 db, campaign, contact, disposition="failed", settings_row=ds, source="auto"
             )

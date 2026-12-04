@@ -25,7 +25,7 @@ from app.schemas.agent import (
     TestChatRequest,
     TestChatResponse,
 )
-from app.services import exotel as exotel_service
+from app.services import vobiz as vobiz_service
 from app.services import plans
 from app.services.flow_compiler import compile_flow_to_system_prompt
 from app.services.voice_clones import clone_for_voice, is_sarvam_clone_id
@@ -311,7 +311,7 @@ async def assign_phone_number(
     account. Numbers are bought in Exotel (after its KYC), never here."""
     await plans.ensure_can_create(db, ctx.tenant_id, "phone_numbers")
     await _require_own_agent(db, ctx.tenant_id, payload.ai_agent_id)
-    if await exotel_service.get_credentials(db, ctx.tenant_id) is None:
+    if await vobiz_service.get_credentials(db, ctx.tenant_id) is None:
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_ENTITY,
             "Connect your Exotel account first (Integrations → Exotel).",

@@ -6,6 +6,7 @@ app/integrations/credentials.py for where that's resolved."""
 import uuid
 
 from app.core.audit import log_audit_event
+from app.core.config import get_settings
 from app.core.crypto import encrypt_secret
 from app.core.deps import RequestContext, get_db, require_permission
 from app.core.permissions import Permissions
@@ -17,16 +18,15 @@ from app.integrations.speech_providers import SpeechProviderError, check_deepgra
 from app.schemas.integration import (
     ConnectDeepgramRequest,
     ConnectEmailSenderRequest,
-    ConnectExotelRequest,
     ConnectLlmRequest,
     ConnectSarvamRequest,
-    ExotelOutboundRequest,
-    ExotelSetup,
+    ConnectVobizRequest,
     IntegrationRead,
     SetProviderModeRequest,
+    VobizSetup,
 )
 from app.services import connection_health
-from app.services import exotel as exotel_service
+from app.services import vobiz as vobiz_service
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -122,7 +122,7 @@ async def included_services(
         select(WhatsAppAccount.id).where(WhatsAppAccount.tenant_id == ctx.tenant_id).limit(1)
     )
     return {
-        "exotel": await _owns(db, ctx.tenant_id, "exotel"),
+        "vobiz": await _owns(db, ctx.tenant_id, "vobiz"),
         "sarvam": await _owns(db, ctx.tenant_id, "sarvam"),
         "whatsapp": whatsapp.first() is not None,
     }
@@ -137,11 +137,11 @@ async def setup_status(
     connected = await included_services(ctx, db)
     items = [
         {
-            "id": "exotel",
-            "connected": connected["exotel"],
+            "id": "vobiz",
+            "connected": connected["vobiz"],
             "title": "Indian phone number",
             "detail": (
-                "Buy an ExoPhone in your own Exotel account, then connect Exotel here and add "
+                "Buy a number in your own Vobiz account, then connect Vobiz here and add "
                 "that number under Phone numbers."
             ),
         },
@@ -171,7 +171,7 @@ async def setup_status(
             .limit(1)
         )
     ).first() is not None
-    calls_ready = connected["exotel"] or has_platform_number
+    calls_ready = connected["vobiz"] or has_platform_number
     if has_platform_number:
         items[0]["connected"] = True
         items[0]["detail"] = "CallPlus provides your phone number. Choose its AI agent under Phone numbers."
@@ -385,104 +385,87 @@ async def provider_catalogue(
     }
 
 
-def _exotel_steps() -> list[str]:
+def _vobiz_answer_url(key: str) -> str:
+    base = get_settings().public_base_url.rstrip("/")
+    return f"{base}/api/v1/webhooks/telephony/vobiz/answer?k={key}"
+
+
+def _vobiz_steps() -> list[str]:
     return [
-        "In Exotel, open App Bazaar and create a new flow (or edit the one your number uses).",
-        "Add a Voicebot applet and paste the stream address below into its URL box. "
-        "Keep the sample rate at 8000.",
-        "Add a Hangup applet after the Voicebot applet.",
-        "Attach your Exotel number (ExoPhone) to this flow.",
-        "In CallPlus, add the same number under Phone numbers, choose Exotel, "
-        "and pick the AI agent.",
-        "To place calls from this number too, copy the flow's App ID (next to it in App Bazaar) "
-        "into Integrations → Exotel → Outgoing calls.",
+        "In console.vobiz.ai, create an Application (or edit your number's Application).",
+        "Paste the Answer URL below into the Application's Answer URL (Method: POST).",
+        "Attach your Vobiz phone number to this Application.",
+        "In CallPlus, add the same number under Phone numbers, choose Vobiz, and pick the AI agent.",
     ]
 
 
-@router.post("/exotel", response_model=ExotelSetup, status_code=status.HTTP_201_CREATED)
-async def connect_exotel(
-    payload: ConnectExotelRequest,
+@router.post("/vobiz", response_model=VobizSetup, status_code=status.HTTP_201_CREATED)
+async def connect_vobiz(
+    payload: ConnectVobizRequest,
     ctx: RequestContext = Depends(require_permission(Permissions.INTEGRATIONS_MANAGE)),
     db: AsyncSession = Depends(get_db),
-) -> ExotelSetup:
-    """Saves this workspace's own Exotel account after checking the details with Exotel, and
-    returns the private stream address to paste into its Exotel flow (shown only now)."""
+) -> VobizSetup:
+    """Saves this workspace's own Vobiz account after checking the details with Vobiz, and
+    returns the Answer URL + stream address (shown only now)."""
     try:
-        await exotel_service.check_credentials(
-            subdomain=payload.subdomain,
-            account_sid=payload.account_sid.strip(),
-            api_key=payload.api_key.strip(),
-            api_token=payload.api_token.strip(),
+        await vobiz_service.check_credentials(
+            auth_id=payload.auth_id.strip(),
+            auth_token=payload.auth_token.strip(),
         )
-    except exotel_service.ExotelError as exc:
+    except vobiz_service.VobizError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
-    integration, key = await exotel_service.connect(
+    integration, key = await vobiz_service.connect(
         db,
         ctx.tenant_id,
-        subdomain=payload.subdomain,
-        account_sid=payload.account_sid.strip(),
-        api_key=payload.api_key.strip(),
-        api_token=payload.api_token.strip(),
+        auth_id=payload.auth_id.strip(),
+        auth_token=payload.auth_token.strip(),
     )
     await db.commit()
     await db.refresh(integration)
     connection_health.forget(ctx.tenant_id)
-    return ExotelSetup(
-        integration=integration, stream_url=exotel_service.stream_url(key), steps=_exotel_steps()
+    return VobizSetup(
+        integration=integration,
+        stream_url=vobiz_service.stream_url(key),
+        answer_url=_vobiz_answer_url(key),
+        steps=_vobiz_steps(),
     )
 
 
-@router.post("/exotel/stream-address", response_model=ExotelSetup)
-async def new_exotel_stream_address(
+@router.post("/vobiz/stream-address", response_model=VobizSetup)
+async def new_vobiz_stream_address(
     ctx: RequestContext = Depends(require_permission(Permissions.INTEGRATIONS_MANAGE)),
     db: AsyncSession = Depends(get_db),
-) -> ExotelSetup:
-    """A fresh stream address; the old one stops working. For a leaked or lost address."""
+) -> VobizSetup:
+    """A fresh stream/answer address; the old one stops working."""
     try:
-        key = await exotel_service.regenerate_stream_key(db, ctx.tenant_id)
-    except exotel_service.ExotelError as exc:
+        key = await vobiz_service.regenerate_stream_key(db, ctx.tenant_id)
+    except vobiz_service.VobizError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
     await db.commit()
     result = await db.execute(
         select(Integration).where(
-            Integration.tenant_id == ctx.tenant_id, Integration.provider == "exotel"
+            Integration.tenant_id == ctx.tenant_id, Integration.provider == "vobiz"
         )
     )
-    return ExotelSetup(
+    return VobizSetup(
         integration=result.scalar_one(),
-        stream_url=exotel_service.stream_url(key),
-        steps=_exotel_steps(),
+        stream_url=vobiz_service.stream_url(key),
+        answer_url=_vobiz_answer_url(key),
+        steps=_vobiz_steps(),
     )
 
 
-@router.get("/exotel/numbers")
-async def exotel_numbers(
+@router.get("/vobiz/numbers")
+async def vobiz_numbers(
     ctx: RequestContext = Depends(require_permission(Permissions.INTEGRATIONS_READ)),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
-    """ExoPhones already on the workspace's Exotel account. Buying one still happens in Exotel, after KYC."""
+    """Numbers already on the workspace's Vobiz account."""
     try:
-        numbers = await exotel_service.list_incoming_numbers(db, ctx.tenant_id)
-    except exotel_service.ExotelError as exc:
+        numbers = await vobiz_service.list_incoming_numbers(db, ctx.tenant_id)
+    except vobiz_service.VobizError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
     return {"numbers": numbers}
-
-
-@router.put("/exotel/outbound", response_model=IntegrationRead)
-async def set_exotel_outbound_flow(
-    payload: ExotelOutboundRequest,
-    ctx: RequestContext = Depends(require_permission(Permissions.INTEGRATIONS_MANAGE)),
-    db: AsyncSession = Depends(get_db),
-) -> Integration:
-    """Saves which Exotel flow an answered outbound call runs, so the dialer can call from
-    Exotel numbers."""
-    try:
-        integration = await exotel_service.set_outbound_app_id(db, ctx.tenant_id, payload.app_id)
-    except exotel_service.ExotelError as exc:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
-    await db.commit()
-    await db.refresh(integration)
-    return integration
 
 
 @router.delete("/{provider}", status_code=status.HTTP_204_NO_CONTENT)

@@ -8,7 +8,7 @@ when the caller doesn't name one.
 
 import uuid
 
-from app.services import exotel
+from app.services import vobiz
 from app.services.cost_controls import SpendGuardError, guard_outbound
 from app.services.customer_lookup import find_or_create_customer_by_phone
 from app.services.telephony_plus import check_outbound_allowed
@@ -104,7 +104,7 @@ async def place_ai_outbound_call(
     resolved_agent_id, resolved_from_number = await _resolve_agent_and_number(
         db, tenant_id, ai_agent_id=ai_agent_id, from_number=from_number
     )
-    resolved_from_number = await exotel.prefer_indian_cli(
+    resolved_from_number = await vobiz.prefer_indian_cli(
         db, tenant_id, to_number, resolved_from_number
     )
 
@@ -139,8 +139,8 @@ async def place_ai_outbound_call(
     await db.flush()
 
     try:
-        call_sid = await exotel.place_outbound_call(db, call)
-    except exotel.ExotelError as exc:
+        call_sid = await vobiz.place_outbound_call(db, call)
+    except vobiz.VobizError as exc:
         raise OutboundCallError(str(exc)) from exc
 
     call.provider_call_sid = call_sid

@@ -16,7 +16,7 @@ from app.schemas.number_request import (
     PlatformExotelNumber,
     PlatformExotelStatus,
 )
-from app.services import exotel, platform_numbers
+from app.services import platform_numbers, vobiz
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -26,20 +26,21 @@ from packages.database.models import NumberRequest, PhoneNumber, Tenant, User
 router = APIRouter(prefix="/admin", tags=["platform"])
 
 
-@router.get("/exotel", response_model=PlatformExotelStatus)
-async def platform_exotel(
+@router.get("/vobiz", response_model=PlatformExotelStatus)
+@router.get("/exotel", response_model=PlatformExotelStatus, include_in_schema=False)
+async def platform_vobiz(
     _: RequestContext = Depends(require_super_admin),
     db: AsyncSession = Depends(get_db),
 ) -> PlatformExotelStatus:
-    """The platform's Exotel account: whether it is set up, how to set up its flow, and its
-    ExoPhones with the workspace each is assigned to. Never returns the secrets."""
-    missing = exotel.platform_missing()
-    stream_url = exotel.platform_stream_url()
+    """The platform's Vobiz account: whether it is set up, how to set up its Application, and its
+    numbers with the workspace each is assigned to. Never returns the secrets."""
+    missing = vobiz.platform_missing()
+    stream_url = vobiz.platform_stream_url()
     assigned_rows = (
         await db.execute(
             select(PhoneNumber.id, PhoneNumber.e164_number, PhoneNumber.tenant_id, Tenant.name)
             .join(Tenant, Tenant.id == PhoneNumber.tenant_id)
-            .where(PhoneNumber.platform_owned.is_(True), PhoneNumber.provider == exotel.PROVIDER)
+            .where(PhoneNumber.platform_owned.is_(True), PhoneNumber.provider == vobiz.PROVIDER)
             .order_by(PhoneNumber.e164_number)
         )
     ).all()
@@ -47,8 +48,7 @@ async def platform_exotel(
     error: str | None = None
     listed: list[str] = []
     if not missing:
-        # Exotel unreachable: still list the assigned numbers, with the reason.
-        found, error = await platform_numbers.platform_exophones()
+        found, error = await platform_numbers.platform_vobiz_numbers()
         listed = found or []
     numbers: list[PlatformExotelNumber] = []
     for e164 in sorted(set(listed) | set(assigned)):
@@ -66,7 +66,7 @@ async def platform_exotel(
         configured=not missing,
         missing=missing,
         stream_url=stream_url,
-        setup_steps=platform_numbers.setup_steps(stream_url),
+        setup_steps=platform_numbers.setup_steps(stream_url, vobiz.platform_answer_url()),
         numbers=numbers,
         error=error,
     )

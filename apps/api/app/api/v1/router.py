@@ -22,12 +22,12 @@ from app.api.v1 import (
     email_mailbox,
     email_studio,
     email_tracking,
-    exotel_webhooks,
+    vobiz_webhooks,
     guardrails,
     insights,
     integrations,
     internal,
-    internal_exotel,
+    internal_vobiz,
     internal_flowtest,
     knowledge,
     mcp,
@@ -69,7 +69,7 @@ api_router.include_router(number_requests.router)  # before agents: /phone-numbe
 api_router.include_router(agents.router)
 api_router.include_router(ai_write.router)
 api_router.include_router(blocklist.router)
-api_router.include_router(exotel_webhooks.router)
+api_router.include_router(vobiz_webhooks.router)
 api_router.include_router(whatsapp.router)
 api_router.include_router(whatsapp_studio.router)
 api_router.include_router(whatsapp_templates.router)
@@ -85,7 +85,7 @@ api_router.include_router(email_studio.router)
 api_router.include_router(integrations.router)
 api_router.include_router(voice_clones.router)
 api_router.include_router(internal.router)
-api_router.include_router(internal_exotel.router)
+api_router.include_router(internal_vobiz.router)
 api_router.include_router(internal_flowtest.router)
 api_router.include_router(agent_tests.router)
 api_router.include_router(mcp.router)

@@ -62,11 +62,11 @@ func TestTurnStreamErrors(t *testing.T) {
 	}
 }
 
-func TestOnlyPhoneCallsCanStream(t *testing.T) {
+func TestPhoneAndTestCallsCanStream(t *testing.T) {
 	if !NewClient("http://x", "t").CanStream() {
 		t.Fatal("calls can stream")
 	}
-	if NewTestClient("http://x", "t", "s").CanStream() {
-		t.Fatal("browser test sessions must use the buffered path")
+	if !NewTestClient("http://x", "t", "s").CanStream() {
+		t.Fatal("browser test sessions stream too, so their timings match a phone call")
 	}
 }

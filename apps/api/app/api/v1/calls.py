@@ -9,7 +9,7 @@ from app.core.permissions import Permissions
 from app.core.repository import TenantScopedRepository
 from app.schemas.call import CallCreate, CallRead
 from app.schemas.conversation import MessageRead
-from app.services import exotel
+from app.services import vobiz
 from app.services.call_analysis import analyze_call
 from app.services.call_finalize import emit_call_webhooks
 from app.services.cost_controls import SpendGuardError, guard_outbound
@@ -172,8 +172,8 @@ async def create_call(
                 exc.http_status, {"code": exc.code, "message": exc.message}
             ) from exc
         try:
-            call_sid = await exotel.place_outbound_call(db, call)
-        except exotel.ExotelError as exc:
+            call_sid = await vobiz.place_outbound_call(db, call)
+        except vobiz.VobizError as exc:
             await db.rollback()
             raise HTTPException(status.HTTP_424_FAILED_DEPENDENCY, str(exc)) from exc
         call.provider_call_sid = call_sid
@@ -293,18 +293,7 @@ async def get_call_recording(
     call = await CallRepository(db, ctx.tenant_id).get(call_id)
     if not call.recording_url:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No recording for this call")
-    if not exotel.is_recording_url(call.recording_url):
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "This recording is no longer available")
-    # A call on a number CallPlus provides was recorded on the platform's Exotel account.
-    creds = await exotel.credentials_for_call(db, call)
-    if creds is None:
-        raise HTTPException(
-            status.HTTP_424_FAILED_DEPENDENCY, "Connect Exotel under Integrations to play recordings"
-        )
-    async with httpx.AsyncClient(timeout=30, follow_redirects=True) as http:
-        upstream = await http.get(call.recording_url, auth=(creds["api_key"], creds["api_token"]))
-    if upstream.status_code != 200:
-        raise HTTPException(status.HTTP_502_BAD_GATEWAY, "Recording is not available yet")
+    raise HTTPException(status.HTTP_404_NOT_FOUND, "This recording is no longer available")
 
     await log_audit_event(
         db,

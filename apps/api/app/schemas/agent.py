@@ -114,7 +114,7 @@ class PhoneNumberCreate(BaseModel):
     e164_number: str = Field(min_length=8, max_length=20, pattern=r"^\+[1-9]\d{6,18}$")
     ai_agent_id: uuid.UUID | None = None
     # The carrier the number is with: every number is an ExoPhone, reached through Exotel's stream.
-    provider: Literal["exotel"] = "exotel"
+    provider: Literal["vobiz"] = "vobiz"
 
 
 class PhoneNumberUpdate(BaseModel):

@@ -23,7 +23,7 @@ from app.schemas.internal import (
     CallTurnRequest,
     CallTurnResponse,
 )
-from app.services import plans, privacy
+from app.services import plans, privacy, vobiz
 from app.services.agent_engine import run_turn, run_turn_stream
 from app.services.call_closing import caller_wants_to_end, conversation_is_over
 from app.services.call_finalize import finalize_call
@@ -133,6 +133,11 @@ async def call_config(call_id: uuid.UUID, db: AsyncSession = Depends(get_db)) ->
     await db.commit()
     # An agent saved with a language that is no longer offered (not Indian) runs in English (India).
     language = call_language(agent.language)
+    max_sec = await plans.effective_max_call_seconds(
+        db, call.tenant_id, agent.max_call_duration_seconds, cost_multiplier=multiplier
+    )
+    if vobiz.is_demo_number(call.from_number, call.to_number):
+        max_sec = min(max_sec, get_settings().demo_test_max_seconds)
     return CallConfigResponse(
         sarvam_api_key=sarvam_api_key,
         # Sarvam voices only know their own language codes; Deepgram hears the agent's language as set.
@@ -147,9 +152,7 @@ async def call_config(call_id: uuid.UUID, db: AsyncSession = Depends(get_db)) ->
         ),
         # The agent's own cap, the plan's per-call cap and the minutes left in the
         # plan's allowance, whichever is smallest (see services/plans.py).
-        max_call_duration_seconds=await plans.effective_max_call_seconds(
-            db, call.tenant_id, agent.max_call_duration_seconds, cost_multiplier=multiplier
-        ),
+        max_call_duration_seconds=max_sec,
         max_duration_message=agent.max_duration_message,
         no_response_timeout_seconds=agent.no_response_timeout_seconds,
         max_no_response_retries=agent.max_no_response_retries,
@@ -192,6 +195,8 @@ async def _prepare_call_turn(
     max_seconds = await plans.effective_max_call_seconds(
         db, call.tenant_id, agent.max_call_duration_seconds
     )
+    if vobiz.is_demo_number(call.from_number, call.to_number):
+        max_seconds = min(max_seconds, get_settings().demo_test_max_seconds)
     if elapsed >= max_seconds:
         early = CallTurnResponse(
             reply_text=agent.max_duration_message, action="hangup", reason="max_duration_exceeded"

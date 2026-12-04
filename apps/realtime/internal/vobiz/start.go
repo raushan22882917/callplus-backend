@@ -1,4 +1,4 @@
-package exotel
+package vobiz
 
 import (
 	"bytes"
@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// CallInfo is what the backend returns once it has accepted an Exotel call.
+// CallInfo is what the backend returns once it has accepted a Vobiz call.
 type CallInfo struct {
 	CallID   string `json:"call_id"`
 	TenantID string `json:"tenant_id"`
@@ -17,16 +17,16 @@ type CallInfo struct {
 
 // StartFunc asks the backend which workspace and AI agent own this call and creates the call
 // record. It is a function so tests can stand in for the backend.
-type StartFunc func(streamKey, callSID, from, to string) (*CallInfo, error)
+type StartFunc func(streamKey, callID, from, to string) (*CallInfo, error)
 
-// HTTPStart returns a StartFunc that calls the backend's internal Exotel endpoint.
+// HTTPStart returns a StartFunc that calls the backend's internal Vobiz endpoint.
 func HTTPStart(baseURL, internalToken string) StartFunc {
 	client := &http.Client{Timeout: 15 * time.Second}
-	return func(streamKey, callSID, from, to string) (*CallInfo, error) {
+	return func(streamKey, callID, from, to string) (*CallInfo, error) {
 		body, _ := json.Marshal(map[string]string{
-			"stream_key": streamKey, "call_sid": callSID, "from": from, "to": to,
+			"stream_key": streamKey, "call_id": callID, "from": from, "to": to,
 		})
-		req, err := http.NewRequest(http.MethodPost, baseURL+"/exotel/start", bytes.NewReader(body))
+		req, err := http.NewRequest(http.MethodPost, baseURL+"/vobiz/start", bytes.NewReader(body))
 		if err != nil {
 			return nil, err
 		}

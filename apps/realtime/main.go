@@ -15,8 +15,8 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"callcenter/realtime/internal/exotel"
 	"callcenter/realtime/internal/session"
+	"callcenter/realtime/internal/vobiz"
 )
 
 var upgrader = websocket.Upgrader{
@@ -85,16 +85,16 @@ func main() {
 		go func() { defer cap.release(); sess.Run() }()
 	})
 
-	// Exotel Voicebot: an Indian carrier streaming 16-bit audio. The bridge translates it to the
-	// shape the call engine already speaks and hands it to /ws/twilio on this same server.
-	exotelCfg := exotel.Config{
+	// Vobiz Audio Streams: an Indian carrier streaming mu-law/L16 audio. The bridge translates it
+	// to the shape the call engine already speaks and hands it to /ws/twilio on this same server.
+	vobizCfg := vobiz.Config{
 		EngineURL: "ws://127.0.0.1:" + port + "/ws/twilio",
-		Start:     exotel.HTTPStart(cfg.BackendBaseURL, cfg.InternalToken),
+		Start:     vobiz.HTTPStart(cfg.BackendBaseURL, cfg.InternalToken),
 		Sign: func(callID string) map[string]string {
 			return session.SignStream(cfg.InternalToken, callID, time.Now())
 		},
 	}
-	http.HandleFunc("/ws/exotel", func(w http.ResponseWriter, r *http.Request) {
+	http.HandleFunc("/ws/vobiz", func(w http.ResponseWriter, r *http.Request) {
 		key := r.URL.Query().Get("k")
 		if key == "" {
 			http.Error(w, "missing key", http.StatusUnauthorized)
@@ -109,7 +109,11 @@ func main() {
 			log.Printf("websocket upgrade failed: %v", err)
 			return
 		}
-		go exotel.Handle(conn, key, exotelCfg)
+		meta := vobiz.CallMeta{
+			From: r.URL.Query().Get("from"),
+			To:   r.URL.Query().Get("to"),
+		}
+		go vobiz.Handle(conn, key, meta, vobizCfg)
 	})
 
 	// Flow Studio "Test Audio": a browser speaking the same Media Streams protocol

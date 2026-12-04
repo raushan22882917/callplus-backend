@@ -21,6 +21,7 @@ import re
 import uuid
 from datetime import UTC, datetime
 
+from app.services.credits import price_card, quote_call, service_key, usage_units
 from sqlalchemy import func, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -38,7 +39,6 @@ from packages.database.models import (
     WalletTopup,
     WalletTransaction,
 )
-from app.services.credits import price_card, quote_call, service_key, usage_units
 
 logger = logging.getLogger(__name__)
 
@@ -323,7 +323,7 @@ async def settle(db: AsyncSession, tenant_id: uuid.UUID) -> int:
             .limit(_BATCH)
         )
     ).scalars().all()
-    exotel_numbers = await _exotel_numbers(db, tenant_id) if calls else set()
+    vobiz_numbers = await _vobiz_numbers(db, tenant_id) if calls else set()
     for call in calls:
         minutes = math.ceil(call.duration_seconds / 60)
         # 0 is a real price (the workspace's own AI key). Missing means one plan minute.
@@ -335,7 +335,7 @@ async def settle(db: AsyncSession, tenant_id: uuid.UUID) -> int:
             cost_multiplier=multiplier,
             from_number=call.from_number,
             to_number=call.to_number,
-            exotel_numbers=exotel_numbers,
+            vobiz_numbers=vobiz_numbers,
             inbound_rate=wallet.inbound_rate_paise,
             outbound_rate=wallet.outbound_rate_paise,
             own_line_paise=OWN_LINE_PAISE,
@@ -418,14 +418,14 @@ async def settle(db: AsyncSession, tenant_id: uuid.UUID) -> int:
     return before - wallet.balance_paise
 
 
-async def _exotel_numbers(db: AsyncSession, tenant_id: uuid.UUID) -> set[str]:
-    """The workspace's OWN Exotel numbers: only these get OWN_LINE_PAISE. A number the platform
-    assigned (platform_owned) runs on the platform's Exotel account, so it pays the call rate."""
+async def _vobiz_numbers(db: AsyncSession, tenant_id: uuid.UUID) -> set[str]:
+    """The workspace's OWN Vobiz numbers: only these get OWN_LINE_PAISE. A number the platform
+    assigned (platform_owned) runs on the platform's Vobiz account, so it pays the call rate."""
     rows = (
         await db.execute(
             select(PhoneNumber.e164_number).where(
                 PhoneNumber.tenant_id == tenant_id,
-                PhoneNumber.provider == "exotel",
+                PhoneNumber.provider == "vobiz",
                 PhoneNumber.platform_owned.is_(False),
             )
         )
@@ -478,16 +478,26 @@ async def credit_topup(db: AsyncSession, topup: WalletTopup, payment_id: str) ->
     return True
 
 
+async def next_in_series(db: AsyncSession, column, prefix: str) -> str:
+    """The next number in a platform-wide invoice series, such as CP/2026-27/000042.
+
+    The series is shared by every workspace, but a logged-in request runs with
+    row-level security limited to its own workspace, so the lookup lifts that limit
+    for this one query and puts it back. One caller at a time per series.
+    """
+    await db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": f"invoice-{prefix}"})
+    scope = (await db.execute(text("SELECT current_setting('app.tenant_id', true)"))).scalar_one() or ""
+    await db.execute(text("SELECT set_config('app.tenant_id', '', true)"))
+    try:
+        last = (await db.execute(select(func.max(column)).where(column.like(f"{prefix}%")))).scalar_one()
+    finally:
+        await db.execute(text("SELECT set_config('app.tenant_id', :t, true)"), {"t": scope})
+    n = int(last[len(prefix):]) if last and last[len(prefix):].isdigit() else 0
+    return f"{prefix}{n + 1:06d}"
+
+
 async def _next_invoice_number(db: AsyncSession, when: datetime) -> str:
-    fy = financial_year(when)
-    # One at a time per financial year, so two payments cannot take the same number.
-    await db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": f"invoice-{fy}"})
-    last = (
-        await db.execute(
-            select(func.count(WalletTopup.id)).where(WalletTopup.invoice_number.like(f"CP/{fy}/%"))
-        )
-    ).scalar_one()
-    return f"CP/{fy}/{last + 1:06d}"
+    return await next_in_series(db, WalletTopup.invoice_number, f"CP/{financial_year(when)}/")
 
 
 # ---- gates used by the plan checks ----------------------------------------------------------
