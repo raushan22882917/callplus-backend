@@ -221,7 +221,7 @@ async def test_an_old_elevenlabs_agent_loads_and_speaks_with_the_default_sarvam_
 
     # A call speaks Sarvam, in the default voice, in English (India).
     cfg = await _call_config(client, db_session, tenant_id, old.id)
-    assert (cfg["tts_provider"], cfg["voice"]) == ("sarvam", "priya")
+    assert (cfg["tts_provider"], cfg["voice"]) == ("sarvam", "ritu")
     assert cfg["language"] == "en-IN" and cfg["stt_language"] == "en-IN"
 
     # Editing something else leaves it alone; saving it with Sarvam converts it and drops the ElevenLabs voice id.
@@ -229,4 +229,4 @@ async def test_an_old_elevenlabs_agent_loads_and_speaks_with_the_default_sarvam_
     assert renamed.status_code == 200 and renamed.json()["tts_provider"] == "elevenlabs"
     moved = await client.patch(f"/api/v1/ai-agents/{old.id}", headers=auth, json={"tts_provider": "sarvam", "language": "hi-IN"})
     assert moved.status_code == 200, moved.text
-    assert (moved.json()["tts_provider"], moved.json()["voice"], moved.json()["language"]) == ("sarvam", "priya", "hi-IN")
+    assert (moved.json()["tts_provider"], moved.json()["voice"], moved.json()["language"]) == ("sarvam", "ritu", "hi-IN")

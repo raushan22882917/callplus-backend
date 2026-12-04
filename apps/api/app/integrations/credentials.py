@@ -106,7 +106,7 @@ async def get_llm_key(db: AsyncSession, tenant_id: uuid.UUID) -> "str | LlmEndpo
     return (await resolve_llm(db, tenant_id))[0]
 
 
-DEFAULT_VOICE = "priya"
+DEFAULT_VOICE = "ritu"
 # A Sarvam voice is a lowercase speaker name ("priya", or a persona such as "simran_en_customer") or a cloned voice
 # (svc-...). Anything else, such as an ElevenLabs voice id saved before ElevenLabs was removed, is not one.
 _SARVAM_VOICE = re.compile(r"[a-z][a-z0-9_]*")

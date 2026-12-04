@@ -107,7 +107,7 @@ func indianLanguage(code string) string {
 }
 
 // defaultSarvamVoice is the voice the API also falls back to (app/integrations/credentials.py).
-const defaultSarvamVoice = "priya"
+const defaultSarvamVoice = "ritu"
 
 // sarvamVoice is the voice to speak a call with. Sarvam is the only voice provider: a config naming another one
 // (an agent saved when ElevenLabs was offered, or an API from before its removal) carries a voice id Sarvam does not

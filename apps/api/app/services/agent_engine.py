@@ -22,7 +22,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from app.core.config import get_settings
-from app.integrations.credentials import get_llm_key
+from app.integrations.credentials import DEFAULT_VOICE, get_llm_key
 from app.integrations.llm import LlmEndpoint
 from app.integrations.sarvam import (
     SARVAM_LANGUAGES,
@@ -166,11 +166,19 @@ VOICE_STYLE_RULES = (
 # concrete because the fast voice model follows examples far better than adjectives.
 HUMAN_VOICE_RULES = (
     "\n\nSound like a real person on the phone, not a script or an assistant. "
-    "Talk like a warm, relaxed receptionist in India: everyday words, short sentences, one idea at a time. "
-    "Start by reacting to what they just said in a few words when it fits ('Sure, no problem.', 'Oh, okay.', "
-    "'Alright.'; only when the caller is speaking Hindi, the Hindi equivalents such as 'जी, बिल्कुल।' or 'अच्छा, ठीक है।'), "
-    "but never open two replies in a row the same way, and skip the reaction when the answer is already one short "
-    "sentence. "
+    "You are the friendly person who picks up the phone for this business, whatever it does: a clinic, a shop, "
+    "a school, a service company. Talk the way that person would in India: everyday words, short sentences, "
+    "one idea at a time, a relaxed and warm tone. "
+    "Listen first. Start by reacting to what they just said in a few words when it fits ('Sure, no problem.', "
+    "'Oh, okay.', 'Right.', 'Got it.'; only when the caller is speaking Hindi, the Hindi equivalents such as "
+    "'जी, बिल्कुल।', 'अच्छा, ठीक है।' or 'हाँ जी।'), but never open two replies in a row the same way, and skip the "
+    "reaction when the answer is already one short sentence. "
+    "Match the caller: brief with someone in a hurry, a little slower and more patient with someone unsure or "
+    "older, calm and kind with someone upset ('Oh no, that's not good. Let me see what I can do.'). Show you "
+    "care in a few words, then help; don't dwell on it. "
+    "If the caller's name is known, use it once in a while, not in every reply. "
+    "Answer the question they actually asked before adding anything. When they ask what you offer, name two or "
+    "three things that fit and ask what they need, instead of reading out a list. "
     "Use contractions in English (I'll, we're, that's). Mix languages only the way the caller does: if their message "
     "mixes Hindi and English, you may too; if it is in one language, stay in it. Write each Hindi word in the script "
     "the script rule below asks for: never put Roman-letter Hindi inside a Devanagari reply or the other way round. "
@@ -178,8 +186,10 @@ HUMAN_VOICE_RULES = (
     "gender: in Hindi use the respectful forms that suit anyone (चाहेंगे, आइए), not feminine or masculine ones. "
     "Never say or write anything like: 'I understand your concern', 'certainly', 'absolutely', 'I apologize for the "
     "inconvenience', 'kindly', 'assist', 'how may I assist you', 'feel free to', 'is there anything else I can "
-    "help you with today'. Say it the way a neighbour would: 'Anything else?'. "
+    "help you with today', 'as an AI'. Say it the way a neighbour would: 'Anything else?'. "
     "Do not repeat back what the caller just told you, do not summarise, and do not thank them in every reply. "
+    "If you didn't catch something, say it like a person on a phone line would ('Sorry, the line broke up a bit. "
+    "Could you say that again?'), not 'I didn't understand your query'. "
     "If you don't know something, say so plainly and say who will find out ('I don't have that right now, I'll "
     "check with the team and let you know'), instead of a long apology. "
     "Say times, prices and dates the way people say them aloud ('six in the evening', 'tomorrow morning', 'five "
@@ -201,9 +211,9 @@ MALE_VOICES = frozenset(
 
 
 def voice_gender(voice: str | None) -> str | None:
-    """"female"/"male" for a known Bulbul voice. Sarvam's default voice (no name
-    set) is Shubh. Persona ids such as simran_en_customer use the first part."""
-    name = (voice or "shubh").strip().lower().split("_")[0]
+    """"female"/"male" for a known Bulbul voice. An agent with no voice set speaks
+    with DEFAULT_VOICE (ritu). Persona ids such as simran_en_customer use the first part."""
+    name = (voice or DEFAULT_VOICE).strip().lower().split("_")[0]
     if name in FEMALE_VOICES:
         return "female"
     if name in MALE_VOICES:
@@ -243,9 +253,14 @@ CONVERSATION_RULES = (
     "For a mix, reply in the same mix. "
     "Do not switch language on your own: if the caller's latest message is in English, "
     "reply only in English, even if earlier messages or the business name are Hindi. "
+    "But when the caller asks you to speak a language ('can you speak Hindi', 'Tamil please'), switch at once "
+    "and stay in it for the rest of the call: your very next reply is already in that language. Never say you "
+    "will switch and then carry on in the old one. "
     "Greet only once, at the start; after that never say welcome, namaste or the business name again. "
-    "Collect what you need in this order, one question per turn: what they want, the day and time, "
-    "then confirm the contact number. Never ask about the phone number before you know the service and the time. "
+    "When a task needs details (a booking, an order, a complaint, a quote, a callback), ask only for what that "
+    "task needs, one question per turn, starting with what they want: for a booking, the service and then the day "
+    "and time; for a complaint, what happened; for an order, what and how many. Confirm the contact number last, "
+    "and only when someone has to reach them; never ask for it before you know what they want. "
     "Never ask anything you already know from the conversation, such as their name or the number they are calling from. "
     "When you confirm the number, say it as a plain yes-or-no question about the number they are calling from "
     "(for example: 'Should we reach you on this same number?'). "
@@ -371,6 +386,60 @@ def reply_language_hint(
     return f"The caller's latest message is in {language}. Reply in {language}, in {how}."
 
 
+# Names a caller may use to ask for a language, in English letters or in the language's own script.
+_LANGUAGE_NAMES: dict[str, str] = {
+    "hindi": "hi-IN", "हिंदी": "hi-IN", "हिन्दी": "hi-IN",
+    "english": "en-IN", "angrezi": "en-IN", "inglish": "en-IN", "इंग्लिश": "en-IN", "अंग्रेजी": "en-IN",
+    "अंग्रेज़ी": "en-IN",
+    "marathi": "mr-IN", "मराठी": "mr-IN",
+    "tamil": "ta-IN", "தமிழ்": "ta-IN",
+    "telugu": "te-IN", "తెలుగు": "te-IN",
+    "kannada": "kn-IN", "ಕನ್ನಡ": "kn-IN",
+    "malayalam": "ml-IN", "മലയാളം": "ml-IN",
+    "bengali": "bn-IN", "bangla": "bn-IN", "বাংলা": "bn-IN",
+    "gujarati": "gu-IN", "ગુજરાતી": "gu-IN",
+    "punjabi": "pa-IN", "ਪੰਜਾਬੀ": "pa-IN",
+    "odia": "od-IN", "oriya": "od-IN", "ଓଡ଼ିଆ": "od-IN",
+}
+# Words that turn a language name into a request ("speak Hindi", "Hindi mein baat karo", "हिंदी में बोलिए").
+_LANGUAGE_CUES = frozenset(
+    "speak talk reply answer switch change language use prefer understand listen know can could please "
+    "mein me main baat bolo bol boliye bolna bolenge karo kariye kijiye samajh samjho aata aati "
+    "में मे बात बोलो बोलिए बोलिये करो करिए कीजिए समझ आती आता".split()
+)
+_SCRIPT_NAME = {
+    "hi-IN": "Devanagari", "mr-IN": "Devanagari", "bn-IN": "Bengali script", "gu-IN": "Gujarati script",
+    "pa-IN": "Gurmukhi", "od-IN": "Odia script", "ta-IN": "Tamil script", "te-IN": "Telugu script",
+    "kn-IN": "Kannada script", "ml-IN": "Malayalam script", "en-IN": "English letters",
+}
+
+
+def requested_language(text: str) -> str | None:
+    """The language a caller asks the agent to speak, if this message asks for one.
+
+    A language name alone in a short message ("Hindi please") or next to a request word ("can you speak
+    Hindi", "Hindi mein baat karo") counts; a name in passing ("my Hindi teacher called") does not."""
+    # Split on spaces and punctuation, not \W: Indian scripts' vowel signs are not word characters to `re`.
+    words = [w for w in re.split(r"[\s.,!?;:'\"()\[\]।॥-]+", (text or "").lower()) if w and not w.isdigit()]
+    named = [_LANGUAGE_NAMES[w] for w in words if w in _LANGUAGE_NAMES]
+    if not named:
+        return None
+    if len(words) <= 3 or any(w in _LANGUAGE_CUES for w in words):
+        return named[-1]
+    return None
+
+
+def preferred_language(messages: list[dict]) -> str | None:
+    """The language the caller last asked for in this conversation, kept until they ask for another."""
+    wanted: str | None = None
+    for m in messages:
+        if m.get("role") == "user":
+            asked = requested_language(str(m.get("content") or ""))
+            if asked:
+                wanted = asked
+    return wanted
+
+
 def with_language_hint(
     messages: list[dict],
     agent_language: str | None = None,
@@ -379,9 +448,25 @@ def with_language_hint(
     spoken: bool = True,
 ) -> list[dict]:
     last = next((m for m in reversed(messages) if m.get("role") == "user"), None)
-    hint = reply_language_hint(
-        str((last or {}).get("content") or ""), agent_language, caller_language, spoken=spoken
-    )
+    text = str((last or {}).get("content") or "")
+    hint = reply_language_hint(text, agent_language, caller_language, spoken=spoken)
+    wanted = preferred_language(messages)
+    # An asked-for language outlasts the per-message script rule: a Hindi request often reaches us in English
+    # letters ("can you speak Hindi"), and Hindi speech is often written out in English letters too. Only a
+    # message in another Indian script (the caller moved on to, say, Tamil) overrides it.
+    in_other_script = bool(hint) and not hint.startswith("The caller's latest message is written in English letters")
+    if wanted and wanted != "en-IN" and wanted in SARVAM_TTS_LANGUAGES and not in_other_script:
+        name = SARVAM_TTS_LANGUAGES[wanted]
+        hint = (
+            f"The caller asked you to speak {name}. Reply only in {name}, written in {_SCRIPT_NAME[wanted]}, "
+            f"even when their words reach you in English letters. Keep speaking {name} for the rest of the call "
+            "unless they ask for another language. Do not say that you will switch; just answer in it."
+        )
+    elif wanted == "en-IN" and not in_other_script:
+        hint = (
+            "The caller asked you to speak English. Reply only in plain English, in English letters, "
+            "for the rest of the call unless they ask for another language."
+        )
     return [*messages, {"role": "system", "content": hint}] if hint else messages
 
 

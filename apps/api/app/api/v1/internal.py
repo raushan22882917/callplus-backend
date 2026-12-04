@@ -9,9 +9,10 @@ import logging
 import uuid
 from datetime import UTC, datetime
 
+from app.core.config import get_settings
 from app.core.deps import get_db
 from app.core.internal_auth import require_internal_service
-from app.integrations.credentials import get_sarvam_api_key, speech_settings
+from app.integrations.credentials import DEFAULT_VOICE, get_sarvam_api_key, speech_settings
 from app.integrations.providers import call_language
 from app.integrations.sarvam import speakable
 from app.schemas.internal import (
@@ -111,7 +112,7 @@ async def call_config(call_id: uuid.UUID, db: AsyncSession = Depends(get_db)) ->
         return CallConfigResponse(
             sarvam_api_key=sarvam_api_key,
             language="en-IN",
-            voice="priya",
+            voice=DEFAULT_VOICE,
             greeting="",
             max_call_duration_seconds=await plans.effective_max_call_seconds(
                 db, call.tenant_id, 300

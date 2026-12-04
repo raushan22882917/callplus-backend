@@ -15,7 +15,7 @@ from tests.test_streaming_turn import _agent_and_call, _internal
         ("simran_en_customer", "female"),
         ("amit", "male"),
         ("kavya_hi_conversational", "female"),
-        (None, "male"),  # Sarvam's default voice is Shubh
+        (None, "female"),  # agents with no voice set speak as ritu
         ("sunny", None),  # ambiguous or unknown names get no gendered instruction
         ("not-a-voice", None),
     ],
@@ -69,3 +69,44 @@ async def test_live_call_prompt_includes_the_human_rules_and_voice_gender(client
     assert "Sound like a real person on the phone" in prompt
     assert "Your voice is female" in prompt
     assert "live phone call" in prompt  # the original voice rules are still there
+
+
+# ---- asking for a language switches it for the rest of the call --------------------------
+
+
+@pytest.mark.parametrize(
+    "text,code",
+    [
+        ("Can you speak Hindi?", "hi-IN"),
+        ("I can listen to Hindi", "hi-IN"),  # how phone speech recognition wrote "Can you speak Hindi"
+        ("Hindi mein baat karo", "hi-IN"),
+        ("हिंदी में बात करो", "hi-IN"),
+        ("Tamil please", "ta-IN"),
+        ("English please", "en-IN"),
+        ("my Hindi teacher called yesterday about the bill", None),  # a mention, not a request
+        ("hair cut", None),
+    ],
+)
+def test_requested_language(text, code):
+    assert ae.requested_language(text) == code
+
+
+def test_an_asked_for_language_sticks_even_when_words_arrive_in_english_letters():
+    msgs = [
+        {"role": "user", "content": "Hello"},
+        {"role": "assistant", "content": "Hi, how can I help?"},
+        {"role": "user", "content": "Can you speak Hindi?"},
+        {"role": "assistant", "content": "जी, बताइए।"},
+        {"role": "user", "content": "hair cut"},
+    ]
+    hint = ae.with_language_hint(msgs, "en-IN", "en-IN")[-1]["content"]
+    assert "speak Hindi" in hint and "Devanagari" in hint
+    # A message in another Indian script still wins: the caller moved on to Tamil.
+    moved = [*msgs, {"role": "assistant", "content": "ठीक है।"}, {"role": "user", "content": "வணக்கம் எனக்கு உதவி வேண்டும்"}]
+    assert "Tamil" in ae.with_language_hint(moved, "en-IN")[-1]["content"]
+
+
+def test_voice_rules_are_not_tied_to_one_kind_of_business():
+    rules = (ae.HUMAN_VOICE_RULES + ae.CONVERSATION_RULES).lower()
+    assert "receptionist" not in rules and "salon" not in rules
+    assert "switch at once" in rules
