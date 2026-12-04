@@ -447,8 +447,11 @@ def _vobiz_error_message(response: httpx.Response) -> str:
 
 
 def is_demo_number(*numbers: str | None) -> bool:
-    demo = (get_settings().demo_test_number or "").strip()
-    if not demo:
+    """Whether a call uses the shared demo number, so its demo caps (1 call, short length)
+    apply. Always False while DEMO_TEST_LIMITS_ENABLED is off."""
+    settings = get_settings()
+    demo = (settings.demo_test_number or "").strip()
+    if not demo or not settings.demo_test_limits_enabled:
         return False
     return any((n or "").strip() == demo for n in numbers)
 

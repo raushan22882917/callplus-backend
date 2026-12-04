@@ -194,3 +194,17 @@ async def test_vobiz_calls_get_a_start_time_and_finished_calls_stay_finished(
         json={"stream_key": key, "call_id": "vb-out-1", "from": "+918073333333", "to": "+919811111111"},
     )
     assert replay.status_code == 409
+
+
+# ---- demo-number caps can be switched off while testing --------------------------------
+
+
+def test_demo_caps_follow_the_setting(monkeypatch) -> None:
+    from app.services import vobiz
+
+    settings = get_settings()
+    demo = settings.demo_test_number
+    monkeypatch.setattr(settings, "demo_test_limits_enabled", True)
+    assert vobiz.is_demo_number("+919000000000", demo)
+    monkeypatch.setattr(settings, "demo_test_limits_enabled", False)
+    assert not vobiz.is_demo_number("+919000000000", demo)

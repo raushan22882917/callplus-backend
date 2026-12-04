@@ -33,6 +33,9 @@ class Settings(BaseSettings):
     # Shared demo test number: capped at 1 call (max 60s) per workspace.
     demo_test_number: str = "+918064264631"
     demo_test_max_seconds: int = 60
+    # Off (DEMO_TEST_LIMITS_ENABLED=false) lifts both caps while the Vobiz line is being tested.
+    # Turn back on before launch: see .claude/skills/callplus-launch-checklist.
+    demo_test_limits_enabled: bool = True
     access_token_expire_minutes: int = 30
     refresh_token_expire_days: int = 14
 

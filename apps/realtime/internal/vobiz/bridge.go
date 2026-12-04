@@ -50,6 +50,7 @@ type bridge struct {
 	streamID   string
 	callID     string
 	inboundL16 bool
+	inboundHz  int
 
 	closeOnce sync.Once
 	done      chan struct{}
@@ -101,6 +102,10 @@ func (b *bridge) handleStart(m inbound) bool {
 	if m.Start.MediaFormat != nil {
 		enc := strings.ToLower(m.Start.MediaFormat.Encoding)
 		b.inboundL16 = strings.Contains(enc, "l16") || strings.Contains(enc, "pcm")
+		b.inboundHz = m.Start.MediaFormat.SampleRate
+		log.Printf("[vobiz] stream %s caller audio: %s at %d Hz", b.streamID, m.Start.MediaFormat.Encoding, b.inboundHz)
+	} else {
+		log.Printf("[vobiz] stream %s sent no mediaFormat; assuming mu-law 8 kHz", b.streamID)
 	}
 	from := firstNonEmpty(m.Start.From, m.Start.CustomParameters["from"], b.meta.From)
 	to := firstNonEmpty(m.Start.To, m.Start.CustomParameters["to"], b.meta.To)
@@ -149,6 +154,11 @@ func (b *bridge) handleMedia(m *mediaBody) {
 		pcm, err := base64.StdEncoding.DecodeString(payload)
 		if err != nil || len(pcm) < 2 {
 			return
+		}
+		// The engine hears 8 kHz mu-law. Vobiz L16 can be 16 kHz, which must be halved first,
+		// or the speech recogniser gets audio at double speed and hears nothing.
+		if b.inboundHz == 16000 {
+			pcm = downsample16kTo8k(pcm)
 		}
 		payload = base64.StdEncoding.EncodeToString(pcm16ToMulaw(pcm))
 	}

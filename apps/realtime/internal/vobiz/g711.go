@@ -35,3 +35,18 @@ func mulawEncode(s int16) byte {
 	mantissa := (sample >> (exponent + 3)) & 0x0F
 	return ^byte(sign | exponent<<4 | mantissa)
 }
+
+// downsample16kTo8k halves 16-bit little-endian PCM from 16 kHz to 8 kHz by averaging each
+// pair of samples (a simple low-pass, enough for speech recognition on a phone line).
+func downsample16kTo8k(in []byte) []byte {
+	pairs := len(in) / 4
+	out := make([]byte, pairs*2)
+	for i := 0; i < pairs; i++ {
+		a := int32(int16(uint16(in[4*i]) | uint16(in[4*i+1])<<8))
+		c := int32(int16(uint16(in[4*i+2]) | uint16(in[4*i+3])<<8))
+		v := uint16(int16((a + c) / 2))
+		out[2*i] = byte(v)
+		out[2*i+1] = byte(v >> 8)
+	}
+	return out
+}
