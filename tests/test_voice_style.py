@@ -85,6 +85,9 @@ async def test_live_call_prompt_includes_the_human_rules_and_voice_gender(client
         ("English please", "en-IN"),
         ("my Hindi teacher called yesterday about the bill", None),  # a mention, not a request
         ("hair cut", None),
+        ("I'd say 4 out of 5. I like the Hindi voice, but setup took me a while.", None),  # cue far from the name
+        ("Please talk to me in Hindi", "hi-IN"),
+        ("Could you reply in Tamil from now on", "ta-IN"),
     ],
 )
 def test_requested_language(text, code):

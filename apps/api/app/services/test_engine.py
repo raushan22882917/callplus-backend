@@ -28,6 +28,7 @@ from app.integrations.sarvam import SarvamAPIError, chat_completion
 from app.services import guardrails
 from app.services.agent_engine import (
     CONVERSATION_RULES,
+    HUMAN_VOICE_RULES,
     TOOL_HONESTY_RULES,
     VOICE_STYLE_RULES,
     _enabled_tools_for_agent,
@@ -37,6 +38,7 @@ from app.services.agent_engine import (
     caller_context,
     clean_for_speech,
     describe_action,
+    gender_note,
     with_language_hint,
 )
 from app.services.flow_compiler import compile_flow_to_system_prompt
@@ -133,6 +135,7 @@ def build_system_prompt(
     start_node_id: str | None = None,
     variables: TestVariables | None = None,
     guardrail_rules: list | None = None,
+    agent_voice: str | None = None,
 ) -> str:
     """The live-call prompt (compiled flow + the rules run_turn appends, including the
     caller details). A start node other than the flow's own start adds one test-only
@@ -141,7 +144,8 @@ def build_system_prompt(
     prompt = (
         compile_flow_to_system_prompt(nodes, edges)
         + TOOL_HONESTY_RULES
-        + ((VOICE_STYLE_RULES + CONVERSATION_RULES) if voice else "")
+        # The same phone rules a live call gets (voice_rules_for), so a test reply sounds like the real one.
+        + ((VOICE_STYLE_RULES + HUMAN_VOICE_RULES + gender_note(agent_voice) + CONVERSATION_RULES) if voice else "")
         + caller_context(_test_caller_phone(v), v.caller_name or None, voice=voice)
         + guardrails.build_guardrail_prompt(guardrail_rules)
     )
@@ -279,6 +283,7 @@ async def _prepare_test_turn(
                 start_node_id=start_node_id,
                 variables=variables,
                 guardrail_rules=guardrail_rules,
+                agent_voice=agent.voice,
             )
             + actions_note(prior_actions or []),
         },

@@ -408,6 +408,7 @@ _LANGUAGE_CUES = frozenset(
     "mein me main baat bolo bol boliye bolna bolenge karo kariye kijiye samajh samjho aata aati "
     "में मे बात बोलो बोलिए बोलिये करो करिए कीजिए समझ आती आता".split()
 )
+_CUE_REACH = 3  # words either side of the language name
 _SCRIPT_NAME = {
     "hi-IN": "Devanagari", "mr-IN": "Devanagari", "bn-IN": "Bengali script", "gu-IN": "Gujarati script",
     "pa-IN": "Gurmukhi", "od-IN": "Odia script", "ta-IN": "Tamil script", "te-IN": "Telugu script",
@@ -422,11 +423,17 @@ def requested_language(text: str) -> str | None:
     Hindi", "Hindi mein baat karo") counts; a name in passing ("my Hindi teacher called") does not."""
     # Split on spaces and punctuation, not \W: Indian scripts' vowel signs are not word characters to `re`.
     words = [w for w in re.split(r"[\s.,!?;:'\"()\[\]।॥-]+", (text or "").lower()) if w and not w.isdigit()]
-    named = [_LANGUAGE_NAMES[w] for w in words if w in _LANGUAGE_NAMES]
+    named = [i for i, w in enumerate(words) if w in _LANGUAGE_NAMES]
     if not named:
         return None
-    if len(words) <= 3 or any(w in _LANGUAGE_CUES for w in words):
-        return named[-1]
+    if len(words) <= 3:
+        return _LANGUAGE_NAMES[words[named[-1]]]
+    # The request word has to sit next to the name ("speak Hindi", "Hindi mein baat"): a cue elsewhere in a
+    # long sentence ("I like the Hindi voice, but setup took me a while") is not a request.
+    for i in reversed(named):
+        near = words[max(0, i - _CUE_REACH) : i] + words[i + 1 : i + 1 + _CUE_REACH]
+        if any(w in _LANGUAGE_CUES for w in near):
+            return _LANGUAGE_NAMES[words[i]]
     return None
 
 

@@ -6,7 +6,13 @@ import uuid
 import pytest
 from httpx import AsyncClient
 
-from app.services.agent_engine import CONVERSATION_RULES, TOOL_HONESTY_RULES, VOICE_STYLE_RULES
+from app.services.agent_engine import (
+    CONVERSATION_RULES,
+    HUMAN_VOICE_RULES,
+    TOOL_HONESTY_RULES,
+    VOICE_STYLE_RULES,
+    gender_note,
+)
 from app.services.scenario_runner import evaluate
 from app.services.test_engine import TestVariables, _simulated_tool_result, build_system_prompt
 
@@ -22,7 +28,8 @@ def test_prompt_matches_live_call_rules():
     voice = build_system_prompt(NODES, [], voice=True)
     chat = build_system_prompt(NODES, [], voice=False)
     # Same order run_turn uses: honesty rules, voice style, then who is calling.
-    assert TOOL_HONESTY_RULES + VOICE_STYLE_RULES + CONVERSATION_RULES + "\n\nCaller details:" in voice
+    live = VOICE_STYLE_RULES + HUMAN_VOICE_RULES + gender_note(None) + CONVERSATION_RULES
+    assert TOOL_HONESTY_RULES + live + "\n\nCaller details:" in voice
     assert TOOL_HONESTY_RULES + "\n\nCaller details:" in chat and VOICE_STYLE_RULES not in chat
     assert "Test setup" not in voice  # no test-only text unless a later start node is chosen
 
@@ -147,3 +154,9 @@ async def test_a_failed_model_is_not_spoken_as_the_agent(
     assert turn.status_code == 424, turn.text
     assert "Sarvam" in turn.json()["detail"]
     assert "human" not in turn.json()["detail"]
+
+
+def test_voice_test_prompt_matches_the_live_call_rules():
+    prompt = build_system_prompt(NODES, [], voice=True, agent_voice="ritu")
+    assert "Sound like a real person on the phone" in prompt
+    assert "Your voice is female" in prompt
