@@ -197,7 +197,7 @@ async def _send_email_once(
     reserved = None
     try:
         reserved = await plans.reserve_email(db, call.tenant_id)
-        await send_email(to_email=to, subject=subject, html_body=body)
+        await _deliver_email(db, call.tenant_id, to=to, subject=subject, body=body)
     except Exception as exc:
         if reserved is not None:
             await db.delete(reserved)
@@ -206,6 +206,19 @@ async def _send_email_once(
         await _finish(db, row_id, "failed", str(exc))
         return
     await _finish(db, row_id, "sent")
+
+
+async def _deliver_email(db: AsyncSession, tenant_id: uuid.UUID, *, to: str, subject: str, body: str) -> None:
+    """From the workspace's connected mailbox (Gmail, Microsoft or its own SMTP) when it has one,
+    so the customer can reply to the business; otherwise from CallPlus's platform sender."""
+    from app.services.mailbox import connected_mailbox, deliver
+
+    box = await connected_mailbox(db, tenant_id)
+    if box is None:
+        await send_email(to_email=to, subject=subject, html_body=body)
+        return
+    text = html.unescape(re.sub(r"<[^>]+>", " ", body.replace("</p>", "\n\n").replace("<br>", "\n")))
+    await deliver(db, box, to_email=to, subject=subject, text=re.sub(r"[ \t]+", " ", text).strip(), html=body)
 
 
 def _customer_email_body(business: str, name: str, summary: str) -> str:

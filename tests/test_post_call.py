@@ -332,3 +332,25 @@ def test_summaries_are_cleaned_for_whatsapp_templates():
     assert pc.whatsapp_summary("Line one.\n\nLine   two.\t") == "Line one. Line two."
     assert pc.whatsapp_summary("") == "We hope we could help."
     assert len(pc.whatsapp_summary("x" * 2000)) == 900
+
+
+async def test_email_goes_from_the_connected_gmail_not_the_platform_sender(outbox, monkeypatch):
+    from app.services import mailbox
+
+    from packages.database.models.email_mailbox import EmailMailbox
+
+    tenant_id, call_id = await _setup(customer_sms=False, customer_email=True)
+    async with session_scope() as db:
+        db.add(EmailMailbox(tenant_id=tenant_id, mode=mailbox.GMAIL, from_email="owner@gmail.com", status="connected"))
+        await db.commit()
+    gmail: list = []
+
+    async def gmail_send(db, box, mime):
+        gmail.append((mime["To"], mime["From"], mime.get_body(("plain",)).get_content()))
+
+    monkeypatch.setattr(mailbox, "_gmail_send", gmail_send)
+    await _run(call_id)
+    assert outbox["email"] == []  # nothing went through the blocked platform SMTP
+    assert len(gmail) == 1 and gmail[0][0] == "sam@example.com" and gmail[0][1] == "owner@gmail.com"
+    assert "haircut" in gmail[0][2] and "<p>" not in gmail[0][2]
+    assert ("email", "customer", "sent") in await _log()
