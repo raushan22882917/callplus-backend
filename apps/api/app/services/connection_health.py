@@ -210,17 +210,9 @@ async def _jobs(db: AsyncSession, tenant_id: uuid.UUID) -> tuple[dict[str, Probe
             probes["llm"] = _key_probe(lambda _k: llm_client.check_endpoint(endpoint), "", (llm_client.LlmError,))
 
     accounts = list((await db.execute(select(WhatsAppAccount).where(WhatsAppAccount.tenant_id == tenant_id))).scalars().all())
-    if accounts:
-        # One answer for the page: working only if every number is, else the first problem found.
-        async def whatsapp_all() -> tuple[str, str]:
-            outcomes = [await _whatsapp(a.waba_id, a.phone_number_id, decrypt_secret(a.encrypted_access_token))() for a in accounts]
-            for want in (FAILED, UNKNOWN):
-                for state, message in outcomes:
-                    if state == want:
-                        return state, message
-            return WORKING, "Meta accepted every number."
-
-        probes["whatsapp"] = whatsapp_all
+    for a in accounts:
+        # One answer per number ("whatsapp:<id>"), so one expired number never marks the others as broken.
+        probes[f"whatsapp:{a.id}"] = _whatsapp(a.waba_id, a.phone_number_id, decrypt_secret(a.encrypted_access_token))
 
     for conn in await list_connections(db, tenant_id):
         key = f"oauth:{conn.provider}"
@@ -249,9 +241,21 @@ async def check_all(db: AsyncSession, tenant_id: uuid.UUID, *, force: bool = Fal
     probes, known = await _jobs(db, tenant_id)
     outcomes = await asyncio.gather(*(_guard(p) for p in probes.values()))
     stamp = datetime.now(UTC).isoformat()
+    pairs = [*zip(probes.keys(), outcomes, strict=True), *known.items()]
+    numbers = [outcome for key, outcome in pairs if key.startswith("whatsapp:")]
+    if numbers:
+        # The page-wide answer: working only if every number is, else the first problem found.
+        combined = next(
+            (o for want in (FAILED, UNKNOWN) for o in numbers if o[0] == want),
+            (WORKING, "Meta accepted every number."),
+        )
+        if combined[0] == FAILED and len(numbers) > 1:
+            working = sum(1 for o in numbers if o[0] == WORKING)
+            combined = (FAILED, f"{working} of {len(numbers)} numbers work. {combined[1]}")
+        pairs.append(("whatsapp", combined))
     results = [
         {"id": key, "state": state, "message": message, "checked_at": stamp}
-        for key, (state, message) in [*zip(probes.keys(), outcomes, strict=True), *known.items()]
+        for key, (state, message) in pairs
     ]
     payload = {"checked_at": stamp, "cached": False, "results": sorted(results, key=lambda r: r["id"])}
     _cache[tenant_id] = (now, payload)
