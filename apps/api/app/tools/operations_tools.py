@@ -287,8 +287,9 @@ async def schedule_follow_up(
     message: str = "",
     customer_id: str | None = None,
 ) -> dict:
-    if channel not in ("call", "whatsapp", "sms", "email"):
-        return {"error": "channel must be call, whatsapp, sms or email"}
+    # SMS is not offered (no sender can be set up), so the AI is never handed it.
+    if channel not in ("call", "whatsapp", "email"):
+        return {"error": "channel must be call, whatsapp or email"}
     target = _customer_id(ctx, customer_id)
     if target is None:
         return {"error": "no customer on this conversation"}
@@ -488,12 +489,12 @@ TOOL_SPECS: dict[str, dict] = {
     },
     "schedule_follow_up": {
         "name": "schedule_follow_up",
-        "description": "Schedule a future follow-up to the customer by call, WhatsApp, "
-        "SMS or email at a specific time.",
+        "description": "Schedule a future follow-up to the customer by call, WhatsApp "
+        "or email at a specific time.",
         "parameters": {
             "type": "object",
             "properties": {
-                "channel": {"type": "string", "enum": ["call", "whatsapp", "sms", "email"]},
+                "channel": {"type": "string", "enum": ["call", "whatsapp", "email"]},
                 "due_at": {"type": "string", "description": "ISO 8601 datetime (UTC if no offset)"},
                 "message": {"type": "string", "description": "Text to send (not needed for call)"},
                 "customer_id": {"type": "string"},
