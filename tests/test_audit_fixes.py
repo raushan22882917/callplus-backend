@@ -10,7 +10,7 @@ from httpx import AsyncClient
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from packages.database.models import AIAgent, Call, CallDirection, CallStatus, PhoneNumber, WalletTopup
+from packages.database.models import AIAgent, Call, CallDirection, CallStatus, PhoneNumber, Wallet, WalletTopup
 from packages.database.rls import _enable
 from tests.test_call_control import _auth, _signup
 
@@ -149,6 +149,7 @@ async def test_vobiz_calls_get_a_start_time_and_finished_calls_stay_finished(
     assert connected.status_code == 201, connected.text
     key = connected.json()["answer_url"].split("k=")[1]
     tenant = await _tenant_id(client, tokens)
+    db_session.add(Wallet(tenant_id=tenant, balance_paise=100000, inbound_rate_paise=500, outbound_rate_paise=900))
     agent = AIAgent(tenant_id=tenant, name="Biller", system_prompt="Hi")
     db_session.add(agent)
     await db_session.flush()

@@ -25,6 +25,7 @@ from app.schemas.internal import (
     CallTurnResponse,
 )
 from app.services import plans, privacy, vobiz
+from app.services import vobiz_conference as conference
 from app.services.agent_engine import run_turn, run_turn_stream
 from app.services.call_closing import caller_wants_to_end, conversation_is_over
 from app.services.call_finalize import finalize_call
@@ -361,10 +362,12 @@ async def call_finalize(
     call = await _get_call(db, call_id)
 
     if payload.action == "transfer":
-        # Nobody is rung from here: the gateway closes the carrier stream once the handoff
-        # message has played, and the workspace's Exotel flow takes the caller on from there.
-        # The routing decision is kept so the team can see who should have picked up.
+        # On Vobiz the caller is moved into the call's conference room and the team is rung
+        # into it (app/services/vobiz_conference.py). When that can't happen (nobody to ring,
+        # or not a Vobiz call) the gateway closes the stream once the handoff message has
+        # played, and the routing decision is kept so the team can call back.
         decision = await route_call(db, call, payload.reason)
+        numbers = await conference.handoff_numbers(db, call, decision)
         db.add(
             CallEvent(
                 tenant_id=call.tenant_id,
@@ -375,13 +378,15 @@ async def call_finalize(
                     "targets": len(decision.targets),
                     "routing": decision.action,
                     "routing_reason": decision.reason,
+                    "ringing": len(numbers),
                 },
             )
         )
         await db.commit()
+        transferred = await conference.hand_off(db, call, numbers)
         if not call.summary:
             _enqueue_handoff_summary(call)
-        return CallFinalizeResponse(call_id=call.id, status=call.status)
+        return CallFinalizeResponse(call_id=call.id, status=call.status, transferred=transferred)
 
     await finalize_call(db, call, status=CallStatus.COMPLETED, reason=payload.reason)
     return CallFinalizeResponse(call_id=call.id, status=call.status)

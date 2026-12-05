@@ -1,6 +1,8 @@
 """Vobiz webhooks:
 - `POST /webhooks/telephony/vobiz/answer`: returns VobizXML `<Stream>` for outbound or inbound calls.
 - `POST /webhooks/telephony/vobiz/status`: hangup/status callback for outbound calls.
+- `POST /webhooks/telephony/vobiz/conference/{call_id}/join|hold|events`: the call's conference
+  room (see app/services/vobiz_conference.py).
 """
 
 import json
@@ -8,13 +10,14 @@ import uuid
 
 from app.core.deps import get_db
 from app.services import vobiz
+from app.services import vobiz_conference as conference
 from app.services.call_finalize import TERMINAL_CALL_STATUSES, finalize_call
 from app.services.channels_voice import record_missed_call
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.responses import PlainTextResponse
 
-from packages.database.models import Call, CallStatus
+from packages.database.models import Call, CallEvent, CallStatus
 
 router = APIRouter(prefix="/webhooks/telephony/vobiz", tags=["telephony-webhooks"])
 
@@ -113,4 +116,81 @@ async def status_callback(
         )
         if finalized:
             await record_missed_call(db, call, reported)
+    return PlainTextResponse("")
+
+
+# ------------------------------------------------------------------ conference rooms
+
+
+def _xml(body: str) -> Response:
+    return Response(content=body, media_type="application/xml")
+
+
+async def _room_call(db: AsyncSession, call_id: uuid.UUID, t: str) -> Call | None:
+    if not vobiz.status_token_ok(call_id, t):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Invalid callback")
+    return await db.get(Call, call_id)
+
+
+@router.post("/conference/{call_id}/join")
+async def conference_join(
+    call_id: uuid.UUID,
+    role: str = Query(...),
+    t: str = Query(""),
+    db: AsyncSession = Depends(get_db),
+) -> Response:
+    """XML that puts the answering leg into the call's room in its role."""
+    call = await _room_call(db, call_id, t)
+    if call is None or role not in conference.ROLES:
+        return _xml(conference.hangup_xml())
+    if role != conference.CALLER:
+        if call.status in TERMINAL_CALL_STATUSES or await conference.caller_left(db, call):
+            return _xml(conference.hangup_xml("Sorry, the caller has already hung up."))
+        if role == conference.AGENT and await conference.agent_answered(db, call):
+            return _xml(conference.hangup_xml("Thanks, a colleague has already taken this call."))
+    return _xml(conference.conference_xml(call_id, role))
+
+
+@router.post("/conference/{call_id}/hold")
+async def conference_hold(
+    call_id: uuid.UUID, t: str = Query(""), db: AsyncSession = Depends(get_db)
+) -> Response:
+    """What a caller hears while waiting in the room for a person."""
+    await _room_call(db, call_id, t)
+    return _xml(conference.hold_xml())
+
+
+@router.post("/conference/{call_id}/events")
+async def conference_events(
+    request: Request,
+    call_id: uuid.UUID,
+    role: str = Query(""),
+    t: str = Query(""),
+    db: AsyncSession = Depends(get_db),
+) -> PlainTextResponse:
+    """Someone entered or left the room. Kept as call events: they say who each room member
+    is, and the call ends when the caller leaves."""
+    call = await _room_call(db, call_id, t)
+    if call is None:
+        return PlainTextResponse("")
+    data = await _payload(request)
+    action = str(data.get("ConferenceAction") or "").lower()
+    if action not in ("enter", "exit"):
+        return PlainTextResponse("")
+    db.add(
+        CallEvent(
+            tenant_id=call.tenant_id,
+            call_id=call.id,
+            type=conference.ENTER_EVENT if action == "enter" else conference.EXIT_EVENT,
+            payload={
+                "role": role if role in conference.ROLES else "",
+                "member_id": str(data.get("ConferenceMemberID") or ""),
+                "call_uuid": str(data.get("CallUUID") or ""),
+                "from": vobiz.to_e164(str(data.get("From") or "")),
+            },
+        )
+    )
+    await db.commit()
+    if action == "exit" and role == conference.CALLER and call.status not in TERMINAL_CALL_STATUSES:
+        await finalize_call(db, call, status=CallStatus.COMPLETED, reason="caller_left_conference")
     return PlainTextResponse("")

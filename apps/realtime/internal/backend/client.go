@@ -211,11 +211,18 @@ func (c *Client) End(callID, status string, durationSeconds int) error {
 // Finalize asks the backend to actively end a still-live call (max duration
 // exceeded, or no-response retries exhausted) — as opposed to End, which
 // just records that Twilio already ended it.
-func (c *Client) Finalize(callID, action, reason string) error {
-	return c.post(fmt.Sprintf("/%s/%s/finalize", c.callsPath, callID), map[string]string{
+// Finalize tells the backend to end or hand off the call. It reports whether the carrier has
+// moved the caller elsewhere (a Vobiz transfer into a conference room): the carrier then closes
+// the media stream itself, and closing it from here first would hang the caller up.
+func (c *Client) Finalize(callID, action, reason string) (moved bool, err error) {
+	var out struct {
+		Transferred bool `json:"transferred"`
+	}
+	err = c.post(fmt.Sprintf("/%s/%s/finalize", c.callsPath, callID), map[string]string{
 		"action": action,
 		"reason": reason,
-	}, nil)
+	}, &out)
+	return out.Transferred, err
 }
 
 func (c *Client) post(path string, body any, out any) error {

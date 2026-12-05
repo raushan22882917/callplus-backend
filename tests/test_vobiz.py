@@ -7,7 +7,7 @@ from app.core.config import get_settings
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from packages.database.models import AIAgent, PhoneNumber
+from packages.database.models import AIAgent, PhoneNumber, Wallet
 
 
 async def _signup(client: AsyncClient, *, slug: str, email: str) -> dict:
@@ -56,6 +56,8 @@ async def test_vobiz_connect_and_answer_xml(client: AsyncClient, db_session: Asy
     # Setup an AI agent + Vobiz number and verify /internal/vobiz/start accepts the call
     me = (await client.get("/api/v1/tenants/me", headers=_auth(tokens))).json()
     tenant_id = uuid.UUID(me["id"])
+    # Calls need money in the wallet (ensure_call_balance).
+    db_session.add(Wallet(tenant_id=tenant_id, balance_paise=100000, inbound_rate_paise=500, outbound_rate_paise=900))
     agent = AIAgent(tenant_id=tenant_id, name="Vobiz Agent", system_prompt="Hello")
     db_session.add(agent)
     await db_session.flush()

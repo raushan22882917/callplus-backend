@@ -361,14 +361,25 @@ func (s *Session) actOn(action, reason string) {
 		if !s.markEnded() {
 			return
 		}
-		if err := s.backendClient.Finalize(s.callID, action, reason); err != nil {
+		moved, err := s.backendClient.Finalize(s.callID, action, reason)
+		if err != nil {
 			log.Printf("[session %s] finalize(%s) failed: %v", s.callID, action, err)
+		}
+		if moved {
+			// The carrier is moving the caller into a room with a person; it closes this
+			// stream itself. Close it anyway if it hasn't let go after a while.
+			time.AfterFunc(movedStreamGrace, s.closeIfBridged)
+			return
 		}
 		s.closeIfBridged()
 	default:
 		s.touchActivity()
 	}
 }
+
+// movedStreamGrace is how long a stream whose caller was transferred may stay open before the
+// gateway closes it itself.
+const movedStreamGrace = 15 * time.Second
 
 // watchdogInterval is how often the idle watchdog checks in — coarse enough
 // to be cheap, fine enough that no-response/max-duration enforcement never
@@ -470,7 +481,7 @@ func (s *Session) endCall(message, reason string) {
 	if !s.markEnded() {
 		return
 	}
-	if err := s.backendClient.Finalize(s.callID, "hangup", reason); err != nil {
+	if _, err := s.backendClient.Finalize(s.callID, "hangup", reason); err != nil {
 		log.Printf("[session %s] finalize(hangup) failed: %v", s.callID, err)
 	}
 	s.closeIfBridged()

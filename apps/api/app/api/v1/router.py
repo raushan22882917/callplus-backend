@@ -9,6 +9,7 @@ from app.api.v1 import (
     auth_oauth,
     billing,
     blocklist,
+    call_conference,
     calls,
     campaigns,
     channels,
@@ -22,13 +23,12 @@ from app.api.v1 import (
     email_mailbox,
     email_studio,
     email_tracking,
-    vobiz_webhooks,
     guardrails,
     insights,
     integrations,
     internal,
-    internal_vobiz,
     internal_flowtest,
+    internal_vobiz,
     knowledge,
     mcp,
     number_requests,
@@ -45,6 +45,7 @@ from app.api.v1 import (
     tickets,
     transfer_targets,
     users,
+    vobiz_webhooks,
     voice_clones,
     wallet,
     whatsapp,
@@ -65,6 +66,7 @@ api_router.include_router(tenants.router)
 api_router.include_router(customers.router)
 api_router.include_router(tickets.router)
 api_router.include_router(calls.router)
+api_router.include_router(call_conference.router)
 api_router.include_router(number_requests.router)  # before agents: /phone-numbers/requests
 api_router.include_router(agents.router)
 api_router.include_router(ai_write.router)

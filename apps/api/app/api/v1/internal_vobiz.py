@@ -9,9 +9,10 @@ import uuid
 from datetime import UTC, datetime
 
 from app.core.deps import get_db
-from app.core.internal_auth import require_internal_service
 from app.core.exceptions import AppError
+from app.core.internal_auth import require_internal_service
 from app.services import plans, vobiz
+from app.services import vobiz_conference as conference
 from app.services.call_finalize import TERMINAL_CALL_STATUSES
 from app.services.call_screening import is_blocked
 from app.services.wallet import ensure_call_balance
@@ -126,6 +127,7 @@ async def start_vobiz_call(
                 raise HTTPException(status.HTTP_403_FORBIDDEN, "Unassigned number")
             outbound, tenant_id = hit
             _answered(outbound)
+            await conference.remember_leg(db, outbound, payload.call_id)
             await db.commit()
             return VobizStartResponse(call_id=outbound.id, tenant_id=tenant_id)
     else:
@@ -138,6 +140,7 @@ async def start_vobiz_call(
         if not outbound.provider_call_sid:
             outbound.provider_call_sid = payload.call_id
         _answered(outbound)
+        await conference.remember_leg(db, outbound, payload.call_id)
         await db.commit()
         return VobizStartResponse(call_id=outbound.id, tenant_id=tenant_id)
 

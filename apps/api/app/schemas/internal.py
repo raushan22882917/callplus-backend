@@ -46,6 +46,9 @@ class CallFinalizeRequest(BaseModel):
 class CallFinalizeResponse(BaseModel):
     call_id: uuid.UUID
     status: CallStatus
+    # True when the carrier has moved the caller to a person (a Vobiz conference room): the
+    # gateway must then leave the media stream for the carrier to close.
+    transferred: bool = False
 
 
 class CallConfigResponse(BaseModel):

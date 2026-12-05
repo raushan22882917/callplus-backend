@@ -77,3 +77,17 @@ async def _notify_after_call(call_id: str) -> None:
 @celery_app.task(name="calls.notify_after", autoretry_for=(Exception,), retry_backoff=True, max_retries=2)
 def notify_after_call_task(call_id: str) -> None:
     asyncio.run(_notify_after_call(call_id))
+
+
+async def _conference_no_answer(call_id: str) -> None:
+    from app.services.vobiz_conference import release_unanswered_caller
+
+    ensure_engine()
+    async with session_scope() as db:
+        await release_unanswered_caller(db, uuid.UUID(call_id))
+
+
+@celery_app.task(name="calls.conference_no_answer")
+def conference_no_answer_task(call_id: str) -> None:
+    """A caller handed to the team is still waiting on hold: apologise and end the call."""
+    asyncio.run(_conference_no_answer(call_id))
