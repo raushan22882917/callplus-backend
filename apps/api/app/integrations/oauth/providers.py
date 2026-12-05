@@ -386,7 +386,10 @@ class GmailProvider(GoogleProvider):
     key = "gmail"
     label = "Gmail"
     category = "Email"
-    description = "Send and receive email from a Gmail or Google Workspace mailbox."
+    description = (
+        "Send and receive email from a Gmail or Google Workspace mailbox. "
+        "Your AI agents can also email customers from it when they ask on a call or in chat."
+    )
     scopes = (
         "openid",
         "email",
@@ -397,7 +400,7 @@ class GmailProvider(GoogleProvider):
     scope_groups = {}
     login = False
     resources_kind = None
-    features = ("mail",)
+    features = ("mail", "ai_email")
 
 
 class SalesforceProvider(Provider):

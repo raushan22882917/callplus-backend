@@ -8,9 +8,19 @@ simply signed in.
 Redirect URI to register at the provider (separate from the connect flow):
   {PUBLIC_BASE_URL}/api/v1/auth/oauth/{provider}/callback
 The browser ends on {FRONTEND_BASE_URL}/sso/callback#access_token=...,
-the same landing page the tenant-OIDC SSO uses."""
+the same landing page the tenant-OIDC SSO uses.
 
+The signed `state` alone proves the request came from us, not that the callback
+lands in the browser that started it: someone could start a sign-in with their
+own Google account and send the callback link to a victim, signing the victim
+into the attacker's workspace (login CSRF). So /login also sets a short-lived
+HttpOnly cookie holding a random secret, the state carries its SHA-256, and
+/callback refuses a state whose hash does not match the cookie this browser sent."""
+
+import hashlib
+import hmac
 import logging
+import secrets
 from urllib.parse import quote, urlencode
 
 from app.core.audit import log_audit_event
@@ -36,6 +46,34 @@ from packages.database.models import User
 router = APIRouter(prefix="/auth/oauth", tags=["auth"])
 logger = logging.getLogger(__name__)
 
+BINDING_COOKIE = "cp_oauth_login"
+BINDING_COOKIE_PATH = "/api/v1/auth/oauth"
+
+
+def _binding_hash(secret: str) -> str:
+    return hashlib.sha256(secret.encode("utf-8")).hexdigest()
+
+
+def _is_https(request: Request) -> bool:
+    forwarded = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
+    return request.url.scheme == "https" or forwarded == "https"
+
+
+def _check_browser_binding(request: Request, expected_hash: str | None) -> None:
+    """The callback must arrive in the browser that started the sign-in."""
+    cookie = request.cookies.get(BINDING_COOKIE) or ""
+    if not expected_hash or not cookie or not hmac.compare_digest(_binding_hash(cookie), expected_hash):
+        raise OAuthError(
+            "state_mismatch",
+            "This sign-in was started in a different browser or tab. Please try again.",
+            status_code=403,
+        )
+
+
+def _clear_binding(response: RedirectResponse) -> RedirectResponse:
+    response.delete_cookie(BINDING_COOKIE, path=BINDING_COOKIE_PATH)
+    return response
+
 
 def _login_error(code: str, message: str) -> RedirectResponse:
     base = get_settings().frontend_base_url.rstrip("/")
@@ -60,11 +98,13 @@ async def login_providers() -> dict[str, list[str]]:
 @router.get("/{provider}/login", dependencies=[Depends(ip_rate_limit("oauth-login", limit=30))])
 async def oauth_login(
     provider: str,
+    request: Request,
     tenant_slug: str | None = Query(default=None, max_length=100),
     mode: str = Query(default="login", pattern="^(login|signup)$"),
     company_name: str | None = Query(default=None, max_length=120),
     db: AsyncSession = Depends(get_db),
 ) -> RedirectResponse:
+    binding = secrets.token_urlsafe(32)
     try:
         prov = _login_provider(provider)
         prov.require_configured()
@@ -76,10 +116,10 @@ async def oauth_login(
             user_id=None,
             return_url="/",
             extra={
+                "browser": _binding_hash(binding),
                 **({"tenant_slug": tenant_slug} if tenant_slug else {}),
                 **({"mode": "signup", **({"company_name": company_name.strip()} if (company_name or "").strip() else {})} if mode == "signup" else {}),
-            }
-            or None,
+            },
             use_pkce=prov.pkce,
         )
         redirect = login_mod.login_redirect(provider)
@@ -93,7 +133,18 @@ async def oauth_login(
         url += "&" + urlencode({"nonce": nonce})
     except OAuthError as exc:
         return _login_error(exc.code, exc.message)
-    return RedirectResponse(url, status_code=302)
+    response = RedirectResponse(url, status_code=302)
+    # Lax: the cookie still rides on Google's top-level GET redirect back to /callback.
+    response.set_cookie(
+        BINDING_COOKIE,
+        binding,
+        max_age=int(state_mod.STATE_TTL.total_seconds()),
+        path=BINDING_COOKIE_PATH,
+        httponly=True,
+        secure=_is_https(request),
+        samesite="lax",
+    )
+    return response
 
 
 @router.get("/{provider}/callback")
@@ -107,6 +158,7 @@ async def oauth_callback(
         if not state:
             raise OAuthError("invalid_state", "Missing authorization state")
         claims = await state_mod.consume_state(db, state, provider=provider, purpose="login")
+        _check_browser_binding(request, claims.extra.get("browser"))
         if params.get("error"):
             raise OAuthError("access_denied", params.get("error_description") or params["error"])
         code = params.get("code")
@@ -168,11 +220,11 @@ async def oauth_callback(
         await alert_new_sign_in(db, user, session)
     except OAuthError as exc:
         await db.rollback()
-        return _login_error(exc.code, exc.message)
+        return _clear_binding(_login_error(exc.code, exc.message))
     except Exception:
         logger.exception("oauth login callback crashed for %s", provider)
         await db.rollback()
-        return _login_error("server_error", "Sign-in failed. Please try again.")
+        return _clear_binding(_login_error("server_error", "Sign-in failed. Please try again."))
     fragment = urlencode(
         {
             "access_token": create_access_token(
@@ -190,6 +242,8 @@ async def oauth_callback(
         },
         quote_via=quote,
     )
-    return RedirectResponse(
-        f"{get_settings().frontend_base_url.rstrip('/')}/sso/callback#{fragment}", status_code=302
+    return _clear_binding(
+        RedirectResponse(
+            f"{get_settings().frontend_base_url.rstrip('/')}/sso/callback#{fragment}", status_code=302
+        )
     )

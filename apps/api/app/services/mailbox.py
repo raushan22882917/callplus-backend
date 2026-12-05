@@ -21,6 +21,7 @@ import httpx
 from app.core.crypto import decrypt_secret, encrypt_secret
 from app.integrations.channel_payloads import InboundEmail, strip_quoted_reply
 from app.integrations.oauth.errors import OAuthError
+from app.integrations.oauth.http import new_client
 from app.integrations.oauth.tokens import get_connection, get_valid_access_token
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -346,7 +347,7 @@ async def _smtp_send(box: EmailMailbox, mime: EmailMessage) -> None:
 async def _gmail_send(db: AsyncSession, box: EmailMailbox, mime: EmailMessage) -> None:
     token = await _token(db, box.tenant_id, GMAIL)
     raw = base64.urlsafe_b64encode(mime.as_bytes()).decode()
-    async with httpx.AsyncClient(timeout=30) as client:
+    async with new_client(timeout=30) as client:
         response = await client.post(
             "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
             headers={"Authorization": f"Bearer {token}"},

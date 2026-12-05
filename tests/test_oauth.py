@@ -1076,3 +1076,61 @@ async def test_provider_sign_in_takes_an_unproven_account_away_from_whoever_regi
     assert (await client.get("/api/v1/users/me", headers=owner)).status_code == 200
     actions = [row.action for row in (await db_session.execute(select(AuditLog))).scalars().all()]
     assert actions.count("account.secured_on_first_proof") == 1
+
+
+# ---------------------------------------------------------------- login state is bound to the browser
+
+
+async def test_login_state_is_bound_to_the_browser_that_started_it(
+    client: AsyncClient, creds, providers: MockProviders
+) -> None:
+    """Login CSRF: a callback link started in someone else's browser must not sign this browser in."""
+    await _signup(client, slug="bind-co", email="owner@logintest.com")
+    start = await client.get("/api/v1/auth/oauth/google/login", follow_redirects=False)
+    cookie = start.cookies.get("cp_oauth_login")
+    assert cookie, "login must set the browser-binding cookie"
+    set_cookie = start.headers["set-cookie"].lower()
+    assert "httponly" in set_cookie and "samesite=lax" in set_cookie and "path=/api/v1/auth/oauth" in set_cookie
+    q = parse_qs(urlparse(start.headers["location"]).query)
+    state, nonce = q["state"][0], q["nonce"][0]
+    claims = jwt.decode(state, options={"verify_signature": False})
+    assert claims["extra"]["browser"] == hashlib.sha256(cookie.encode()).hexdigest()
+    assert cookie not in state  # only the hash travels through Google
+    _login_token_mock(providers, "google", nonce)
+
+    # The victim's browser: no cookie at all.
+    client.cookies.clear()
+    out = await client.get(
+        "/api/v1/auth/oauth/google/callback", params={"code": "c", "state": state}, follow_redirects=False
+    )
+    assert parse_qs(urlparse(out.headers["location"]).query)["oauth_error"] == ["state_mismatch"]
+    assert "#access_token" not in out.headers["location"]
+    assert not providers.calls_to("POST", "https://oauth2.googleapis.com/token")
+
+
+async def test_login_state_rejects_a_different_browsers_cookie(
+    client: AsyncClient, creds, providers: MockProviders
+) -> None:
+    await _signup(client, slug="bind-co2", email="owner@logintest.com")
+    state, nonce = await _login_start(client)
+    _login_token_mock(providers, "google", nonce)
+    client.cookies.clear()
+    client.cookies.set("cp_oauth_login", "someone-elses-secret", domain="test", path="/api/v1/auth/oauth")
+    out = await client.get(
+        "/api/v1/auth/oauth/google/callback", params={"code": "c", "state": state}, follow_redirects=False
+    )
+    assert parse_qs(urlparse(out.headers["location"]).query)["oauth_error"] == ["state_mismatch"]
+
+
+async def test_login_binding_cookie_is_cleared_after_the_callback(
+    client: AsyncClient, creds, providers: MockProviders
+) -> None:
+    await _signup(client, slug="bind-co3", email="owner@logintest.com")
+    state, nonce = await _login_start(client)
+    _login_token_mock(providers, "google", nonce)
+    out = await client.get(
+        "/api/v1/auth/oauth/google/callback", params={"code": "c", "state": state}, follow_redirects=False
+    )
+    assert "#access_token=" in out.headers["location"]
+    assert 'cp_oauth_login=""' in out.headers["set-cookie"] or "max-age=0" in out.headers["set-cookie"].lower()
+    assert client.cookies.get("cp_oauth_login") is None

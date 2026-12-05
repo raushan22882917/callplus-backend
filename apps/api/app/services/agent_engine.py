@@ -39,6 +39,7 @@ from app.services.customer_context import (
     other_channel_note,
     today_note,
 )
+from app.services.mailbox import connected_mailbox
 from app.services.speech_stream import SentenceStreamer, clean_for_speech
 from app.tools.context import ToolContext
 from app.tools.registry import TOOL_REGISTRY, execute_tool
@@ -507,6 +508,7 @@ ACTION_TOOL_LABELS = {
     "schedule_callback": "Scheduled a callback",
     "add_customer_note": "Added a note",
     "send_whatsapp_message": "Sent a WhatsApp message",
+    "send_email": "Sent an email",
     "create_customer_payment_link": "Created a payment link",
 }
 
@@ -694,6 +696,11 @@ async def _enabled_tools_for_agent(db: AsyncSession, agent_id: uuid.UUID) -> lis
     agent = await db.get(AIAgent, agent_id)
     if agent is not None and await has_bookable_services(db, agent.tenant_id):
         enabled_names |= BOOKING_TOOLS if not rows else {"list_my_appointments"}
+    # A workspace that connected its own mailbox (Gmail, Microsoft, SMTP) lets agents email
+    # customers, unless this agent has send_email switched off explicitly.
+    switched_off = {row.tool_name for row in rows if not row.enabled}
+    if agent is not None and "send_email" not in switched_off and await connected_mailbox(db, agent.tenant_id) is not None:
+        enabled_names.add("send_email")
     return [spec.as_llm_tool() for name, spec in TOOL_REGISTRY.items() if name in enabled_names]
 
 

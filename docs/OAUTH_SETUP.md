@@ -34,16 +34,17 @@ Endpoints: `GET /oauth/providers`, `POST /oauth/{provider}/authorize`,
 `GET /auth/oauth/{google|microsoft}/login` + `/callback`,
 `POST /crm/leads/{id}/push-to-crm`.
 
-## Google (Calendar, optional Sheets, Sign in)
+## Google (Calendar, optional Sheets, Gmail, Sign in)
 
 1. console.cloud.google.com > create a project > **APIs & Services > Library**:
-   enable *Google Calendar API* (and *Google Sheets API* if tenants use Sheets).
+   enable *Google Calendar API*, *Gmail API* (and *Google Sheets API* if tenants use Sheets).
 2. **OAuth consent screen**: External, add your domain, privacy-policy and
    terms links. Add scopes `calendar.events`, `calendar.calendarlist.readonly`,
-   `calendar.freebusy` (+ `spreadsheets` for the optional Sheets bundle).
+   `calendar.freebusy` (+ `spreadsheets` for the optional Sheets bundle), and for
+   Gmail `gmail.send` (+ `gmail.readonly`, used to pull replies into the inbox).
 3. **Credentials > Create OAuth client ID > Web application**. Authorized
-   redirect URIs: `.../api/v1/oauth/google/callback` and
-   `.../api/v1/auth/oauth/google/callback`.
+   redirect URIs: `.../api/v1/oauth/google/callback`,
+   `.../api/v1/oauth/gmail/callback` and `.../api/v1/auth/oauth/google/callback`.
 4. `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`.
 
 Needs provider approval: Calendar scopes are *sensitive* and `spreadsheets` is
@@ -179,6 +180,15 @@ orders) requires a *Protected customer data access* request; `read_all_orders`
   verifier never leaves the server.
 * `return_url` must be a relative path; anything else falls back to `/integrations/hub`.
 * The OAuth callback is public by necessity; tenant identity comes only from the signed state.
+* Sign in with Google binds its `state` to the browser: `/login` sets a 10-minute
+  HttpOnly, SameSite=Lax cookie (`cp_oauth_login`, path `/api/v1/auth/oauth`) and
+  the state carries its SHA-256; `/callback` refuses a state whose cookie is
+  missing or different (`oauth_error=state_mismatch`), which stops login CSRF.
+  The API and the callback must share a host (`PUBLIC_BASE_URL`) for this.
+* Gmail: once connected it becomes the workspace's sending mailbox, and AI agents
+  get the `send_email` tool (unless switched off per agent); mail goes through the
+  Gmail API with the encrypted refresh token, metered like other customer email,
+  at most 3 per conversation.
 * Sign in with Google / Microsoft never creates users or tenants and refuses
   accounts with two-factor enabled (use password + code there).
 

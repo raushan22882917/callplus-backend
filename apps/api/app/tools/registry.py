@@ -222,13 +222,14 @@ async def execute_tool(name: str, ctx: ToolContext, arguments: dict[str, Any]) -
 def _register_module_tools() -> None:
     """Tools defined in their own modules (crm, operations); merged here, after
     ToolSpec exists, so those modules can import it without a circular import."""
-    from app.tools import crm_tools, operations_tools, platform_tools, staff_tools
+    from app.tools import crm_tools, email_tools, operations_tools, platform_tools, staff_tools
 
     global STAFF_ONLY_TOOLS
     for specs in (
         crm_tools.build_tool_specs(),
         operations_tools.TOOL_SPECS,
         platform_tools.TOOL_SPECS,
+        email_tools.TOOL_SPECS,
         staff_tools.TOOL_SPECS,
     ):
         for name, spec in specs.items():

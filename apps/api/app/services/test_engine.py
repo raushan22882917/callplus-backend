@@ -108,6 +108,8 @@ def _simulated_tool_result(name: str, args: dict, v: TestVariables) -> dict:
         return {"callback": {"id": f"CB-{ref}", "scheduled_for": when, "status": "scheduled"}}
     if name == "send_whatsapp_message":
         return {"message": {"id": f"WA-{ref}", "status": "sent"}}
+    if name == "send_email":
+        return {"sent": True, "to": args.get("to") or "customer@example.com", "from": "you@yourbusiness.com"}
     if name == "create_customer_payment_link":
         return {"payment_link": {"id": f"PL-{ref}", "url": f"https://pay.example.com/test/{ref.lower()}", "amount": args.get("amount"), "status": "created"}}
     if name == "transfer_call":
