@@ -365,6 +365,21 @@ async def send_whatsapp_message(ctx: ToolContext, *, phone: str, message: str) -
     account = result.scalars().first()
     if account is None:
         return {"error": "no WhatsApp number connected for this business"}
+    import re as _re
+
+    from app.services.follow_up import _window_open
+
+    try:
+        await plans.ensure_whatsapp_available(ctx.db, ctx.tenant_id)
+    except plans.PlanLimitError as exc:
+        return {"error": exc.message}
+    if not await _window_open(ctx.db, ctx.tenant_id, _re.sub(r"\D", "", phone)):
+        # Meta accepts the request and then drops the message, so never report it as sent.
+        return {
+            "error": "WhatsApp only allows a free message to someone who wrote to this number in the last "
+            "24 hours. Tell the caller you'll send the details on WhatsApp after the call: the business's "
+            "post-call WhatsApp (an approved template) goes out when the call ends, if it's switched on."
+        }
 
     try:
         # The send claims the allowance itself, in its own transaction, before

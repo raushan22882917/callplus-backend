@@ -13,18 +13,24 @@ class PostCallSettingsRead(BaseModel):
     enabled: bool
     customer_sms: bool
     customer_email: bool
+    customer_whatsapp: bool = False
     staff_email: bool
     staff_emails: list[str]
     include_summary: bool
     min_call_seconds: int
     sms_message: str
     email_subject: str
+    # Filled by the API: whether WhatsApp after a call can actually go out.
+    whatsapp_connected: bool = False
+    whatsapp_template: str | None = None  # name of the approved "after call" template
+    whatsapp_template_status: str | None = None  # APPROVED / PENDING / DRAFT / REJECTED, None = not created
 
 
 class PostCallSettingsUpdate(BaseModel):
     enabled: bool | None = None
     customer_sms: bool | None = None
     customer_email: bool | None = None
+    customer_whatsapp: bool | None = None
     staff_email: bool | None = None
     staff_emails: list[str] | None = None
     include_summary: bool | None = None

@@ -265,3 +265,70 @@ async def test_settings_api_defaults_validation_and_isolation(client: AsyncClien
     assert (await client.get("/api/v1/post-call/settings", headers=b)).json()["enabled"] is False
     assert (await client.get("/api/v1/post-call/log?status=weird", headers=a)).status_code == 422
     assert (await client.get("/api/v1/post-call/log", headers=a)).json() == []
+
+
+# ---------------------------------------------------------------- WhatsApp after a call
+
+
+async def _whatsapp(tenant_id, *, template_status: str | None):
+    from app.core.crypto import encrypt_secret
+
+    from packages.database.models import WhatsAppAccount, WhatsAppTemplate
+
+    async with session_scope() as db:
+        acc = WhatsAppAccount(
+            tenant_id=tenant_id, phone_number_id="111", waba_id="222", display_phone_number="+91 70000 00000",
+            encrypted_access_token=encrypt_secret("tok"),
+        )
+        db.add(acc)
+        if template_status:
+            db.add(
+                WhatsAppTemplate(
+                    tenant_id=tenant_id, name="call_follow_up", purpose="after_call", status=template_status,
+                    body="Hi {{name}}, thanks for calling {{business}}. {{summary}} Reply here if you need anything else.",
+                    variables=["name", "business", "summary"], examples={}, buttons=[],
+                )
+            )
+        await db.commit()
+
+
+async def test_whatsapp_after_a_call_uses_the_approved_template(outbox, monkeypatch):
+    from app.services import whatsapp_templates as tpl
+
+    sent: list = []
+
+    async def fake_send(db, tenant_id, *, to, template, values, account=None, metered=True):
+        sent.append((to, template.name, values))
+        return "wamid.1"
+
+    monkeypatch.setattr(tpl, "send_template", fake_send)
+    tenant_id, call_id = await _setup(customer_sms=False, customer_email=False, customer_whatsapp=True)
+    await _whatsapp(tenant_id, template_status="APPROVED")
+    await _run(call_id)
+    assert await _log() == [("whatsapp", "customer", "sent")]
+    [(to, name, values)] = sent
+    assert to == "919699234605" and name == "call_follow_up"
+    assert values["name"] == "Sam" and values["business"] == "Apna Salon"
+    assert values["summary"] == "You booked a haircut for today at 3 pm."
+    assert outbox["sms"] == []
+
+
+async def test_whatsapp_without_an_approved_template_is_skipped_with_the_reason(outbox, monkeypatch):
+    from app.services import whatsapp_templates as tpl
+
+    async def never(*a, **k):
+        raise AssertionError("must not send")
+
+    monkeypatch.setattr(tpl, "send_template", never)
+    tenant_id, call_id = await _setup(customer_sms=False, customer_email=False, customer_whatsapp=True)
+    await _whatsapp(tenant_id, template_status="PENDING")
+    await _run(call_id)
+    async with session_scope() as db:
+        row = (await db.execute(select(CallNotification))).scalar_one()
+    assert (row.channel, row.status) == ("whatsapp", "skipped") and "After a call" in row.error
+
+
+def test_summaries_are_cleaned_for_whatsapp_templates():
+    assert pc.whatsapp_summary("Line one.\n\nLine   two.\t") == "Line one. Line two."
+    assert pc.whatsapp_summary("") == "We hope we could help."
+    assert len(pc.whatsapp_summary("x" * 2000)) == 900

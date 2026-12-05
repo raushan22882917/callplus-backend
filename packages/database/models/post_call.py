@@ -27,6 +27,11 @@ class PostCallSettings(Base, UUIDPrimaryKeyMixin, TenantScopedMixin, TimestampMi
     customer_email: Mapped[bool] = mapped_column(
         Boolean, default=True, server_default=expression.true(), nullable=False
     )
+    # Free text when the customer wrote on WhatsApp in the last 24 hours, else the
+    # approved "after call" template. Off until the business switches it on.
+    customer_whatsapp: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=expression.false(), nullable=False
+    )
     staff_email: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default=expression.false(), nullable=False
     )
@@ -53,7 +58,7 @@ class CallNotification(Base, UUIDPrimaryKeyMixin, TenantScopedMixin):
     call_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("calls.id", ondelete="CASCADE"), nullable=False
     )
-    channel: Mapped[str] = mapped_column(String(8), nullable=False)  # sms | email
+    channel: Mapped[str] = mapped_column(String(8), nullable=False)  # sms | email | whatsapp
     audience: Mapped[str] = mapped_column(String(10), nullable=False)  # customer | staff
     recipient: Mapped[str] = mapped_column(String(255), nullable=False)
     status: Mapped[str] = mapped_column(String(10), nullable=False)  # sent | failed | skipped

@@ -1,5 +1,5 @@
-"""Messages sent after a call ends: a thank-you SMS and email to the customer,
-and a summary email to the team. Each is sent at most once per call, and a
+"""Messages sent after a call ends: a thank-you SMS, WhatsApp and email to the
+customer, and a summary email to the team. Each is sent at most once per call, and a
 failure of one never stops the others."""
 
 import html
@@ -123,6 +123,71 @@ async def _send_customer_sms(
     await _finish(db, row_id, "sent")
 
 
+def whatsapp_summary(summary: str) -> str:
+    """Meta refuses template values with line breaks, tabs or long runs of spaces."""
+    text = re.sub(r"\s+", " ", summary or "").strip()
+    if not text:
+        return "We hope we could help."
+    return text if len(text) <= 900 else text[:899].rstrip() + "…"
+
+
+async def _send_customer_whatsapp(
+    db: AsyncSession, call: Call, customer: Customer, settings: PostCallSettings, *, business: str, name: str, summary: str
+) -> None:
+    """Free text inside WhatsApp's 24-hour window (the customer wrote recently),
+    otherwise the approved "after call" template, which WhatsApp requires."""
+    from app.services import follow_up
+    from app.services import whatsapp_templates as tpl
+
+    if not customer.phone:
+        return
+    digits = re.sub(r"\D", "", customer.phone)
+    row_id = await _claim(db, call, channel="whatsapp", audience="customer", recipient=customer.phone)
+    if row_id is None:
+        return
+    if await cost_controls.budget_exhausted(db, call.tenant_id):
+        await _finish(db, row_id, "skipped", "Monthly budget used up; paid messages are paused")
+        return
+    if await follow_up._whatsapp_account(db, call.tenant_id, digits) is None:
+        await _finish(db, row_id, "skipped", "No WhatsApp number is connected")
+        return
+    template = None
+    text = ""
+    if await follow_up._window_open(db, call.tenant_id, digits):
+        text = sms_text(settings.sms_message, business=business, name=name, summary=summary)
+    else:
+        template = await tpl.find_approved(db, call.tenant_id, purpose="after_call")
+        if template is None:
+            await _finish(
+                db,
+                row_id,
+                "skipped",
+                "WhatsApp needs an approved template to message someone who hasn't written in the last 24 hours. "
+                "Add the 'After a call' template under WhatsApp > Templates.",
+            )
+            return
+    try:
+        await follow_up._send_whatsapp(
+            db,
+            call.tenant_id,
+            customer,
+            text,
+            template.id if template else None,
+            {"summary": whatsapp_summary(summary)},
+        )
+        await db.commit()
+    except follow_up.FollowUpError as exc:
+        await db.rollback()
+        await _finish(db, row_id, "failed", str(exc))
+        return
+    except Exception as exc:
+        await db.rollback()
+        logger.warning("post-call WhatsApp for call %s failed", call.id, exc_info=True)
+        await _finish(db, row_id, "failed", str(exc))
+        return
+    await _finish(db, row_id, "sent")
+
+
 async def _send_email_once(
     db: AsyncSession, call: Call, *, audience: str, to: str, subject: str, body: str
 ) -> None:
@@ -196,6 +261,8 @@ async def notify_after_call(db: AsyncSession, call_id: uuid.UUID) -> dict:
     if customer is not None and settings.customer_sms:
         text = sms_text(settings.sms_message, business=business, name=name, summary=summary)
         await _send_customer_sms(db, call, customer, settings, text)
+    if customer is not None and settings.customer_whatsapp:
+        await _send_customer_whatsapp(db, call, customer, settings, business=business, name=name, summary=summary)
     if customer is not None and customer.email and settings.customer_email:
         await _send_email_once(
             db,

@@ -39,6 +39,7 @@ VARIABLES: dict[str, dict[str, str]] = {
     "link": {"label": "Link", "example": "https://pay.example.com/abc"},
     "code": {"label": "One-time code", "example": "482913"},
     "order_id": {"label": "Order / booking number", "example": "A1023"},
+    "summary": {"label": "Call summary", "example": "We booked your haircut for Saturday at 4 pm."},
 }
 
 # Ready-made starting points. Purpose lets automatic sends find the right one.
@@ -71,6 +72,12 @@ LIBRARY: list[dict] = [
         "purpose": "payment_link", "title": "Payment link", "name": "payment_request",
         "category": "UTILITY", "header_text": "Payment",
         "body": "Hi {{name}}, here is your payment link for {{amount}} at {{business}}: {{link}} Thank you!",
+        "footer_text": None, "buttons": [],
+    },
+    {
+        "purpose": "after_call", "title": "After a call", "name": "call_follow_up",
+        "category": "UTILITY", "header_text": None,
+        "body": "Hi {{name}}, thanks for calling {{business}}. {{summary}} Reply here if you need anything else.",
         "footer_text": None, "buttons": [],
     },
     {
