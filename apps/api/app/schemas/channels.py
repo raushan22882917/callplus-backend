@@ -9,7 +9,7 @@ ChannelName = Literal["sms", "email", "web_chat", "web_form"]
 # Keys a tenant may store per channel. Anything else is rejected so the JSON
 # columns cannot be used as free-form storage.
 CONFIG_KEYS: dict[str, set[str]] = {
-    "sms": {"from_number"},
+    "sms": {"from_number", "dlt_entity_id", "dlt_header_id", "dlt_template_id"},
     "email": {"reply_to_address", "inbound_address"},
     "web_chat": {
         "title",

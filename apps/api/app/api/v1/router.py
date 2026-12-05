@@ -26,6 +26,7 @@ from app.api.v1 import (
     guardrails,
     insights,
     integrations,
+    sms_setup,
     internal,
     internal_flowtest,
     internal_vobiz,
@@ -84,6 +85,7 @@ api_router.include_router(email_intelligence.router)
 api_router.include_router(email_tracking.router)
 api_router.include_router(email_mailbox.router)
 api_router.include_router(email_studio.router)
+api_router.include_router(sms_setup.router)
 api_router.include_router(integrations.router)
 api_router.include_router(voice_clones.router)
 api_router.include_router(internal.router)

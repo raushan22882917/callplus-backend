@@ -18,7 +18,7 @@ from app.services import calendar_sync, plans
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from packages.database.models import Customer, PhoneNumber, Ticket, TicketComment, WhatsAppAccount
+from packages.database.models import Customer, Ticket, TicketComment, WhatsAppAccount
 from packages.database.models.operations import (
     Appointment,
     AppointmentResource,
@@ -764,16 +764,13 @@ async def select_due_follow_ups(
 
 async def _send_sms(db: AsyncSession, tenant_id: uuid.UUID, to: str, body: str) -> None:
     from app.integrations.channel_senders import ChannelSendError, send_sms_message
+    from app.services import vobiz_sms
 
-    number = (
-        (await db.execute(select(PhoneNumber).where(PhoneNumber.tenant_id == tenant_id)))
-        .scalars()
-        .first()
-    )
-    if number is None:
-        raise FollowUpError("no phone number to send SMS from", permanent=True)
+    sender = await vobiz_sms.default_sender(db, tenant_id)
+    if sender is None:
+        raise FollowUpError("no SMS sender: choose one under Integrations > SMS", permanent=True)
     try:
-        await send_sms_message(db, tenant_id, to=to, from_=number.e164_number, body=body)
+        await send_sms_message(db, tenant_id, to=to, from_=sender, body=body)
     except ChannelSendError as exc:
         raise FollowUpError(str(exc)) from exc
 
@@ -872,7 +869,9 @@ async def execute_follow_up(db: AsyncSession, follow_up: FollowUp, *, now: datet
         if customer is None or customer.tenant_id != follow_up.tenant_id:
             raise FollowUpError("customer no longer exists", permanent=True)
         if follow_up.channel == "auto":
-            from app.services import outreach  # the AI picks the channel, writes the message and falls back
+            from app.services import (
+                outreach,  # the AI picks the channel, writes the message and falls back
+            )
 
             await outreach.run_step(db, follow_up, customer, now)
             return

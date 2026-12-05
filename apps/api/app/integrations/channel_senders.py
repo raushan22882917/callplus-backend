@@ -16,7 +16,7 @@ class ChannelSendError(Exception):
     pass
 
 
-SMS_UNAVAILABLE = "SMS is not available: CallPlus no longer sends text messages."
+SMS_UNAVAILABLE = "SMS is not set up yet. Connect Vobiz and choose a sender under Integrations > SMS."
 
 
 def sms_segments(body: str) -> int:
@@ -29,13 +29,33 @@ async def send_sms_message(
     tenant_id: uuid.UUID,
     *,
     to: str,
-    from_: str,
+    from_: str | None,
     body: str,
     meter: bool = True,
 ) -> str:
-    """SMS sending was removed with the old carrier. Every caller gets a clear
-    ChannelSendError instead of a crash, and nothing is metered or charged."""
-    raise ChannelSendError(SMS_UNAVAILABLE)
+    """Sends one SMS through Vobiz and returns its message id. `meter` records the
+    segments against the plan before the send (and removes them if Vobiz refuses);
+    post-call notifications pass False because they record the segments themselves."""
+    from app.services import vobiz_sms
+
+    segments = sms_segments(body)
+    event = None
+    try:
+        if meter:
+            event = await plans.reserve_sms(db, tenant_id, segments)
+        else:
+            await plans.ensure_sms_available(db, tenant_id, segments)
+        message_id = await vobiz_sms.send(db, tenant_id, to=to, from_=from_, body=body)
+    except plans.PlanLimitError as exc:
+        raise ChannelSendError(exc.message) from exc
+    except vobiz_sms.SmsError as exc:
+        if event is not None:
+            await db.delete(event)
+            await db.flush()
+        raise ChannelSendError(f"SMS not sent: {exc}") from exc
+    if event is not None:
+        await plans.sync_overage_invoice(db, tenant_id)
+    return message_id
 
 
 def new_message_id() -> str:

@@ -296,14 +296,16 @@ def _smtp_flags(port: int, use_tls: bool) -> tuple[bool, bool]:
 
 async def _test_smtp(host: str, port: int, username: str, password: str, use_tls: bool) -> None:
     implicit, start = _smtp_flags(port, use_tls)
-    client = aiosmtplib.SMTP(hostname=host, port=port, use_tls=implicit, start_tls=start, timeout=20)
+    client = aiosmtplib.SMTP(hostname=host, port=port, use_tls=implicit, start_tls=start, timeout=12)
     try:
         await client.connect()
         await client.login(username, password)
     except Exception as exc:
         if type(exc).__name__ in {"SMTPConnectTimeoutError", "SMTPConnectError", "TimeoutError"}:
             raise MailboxError(
-                "The mail server did not answer. This host blocks outbound SMTP. Sign in with Gmail or Microsoft instead."
+                f"The mail server did not answer on port {port}. Our servers can't use SMTP ports 25, 465 or 587 "
+                "(the hosting provider blocks them). Connect Gmail or Microsoft, add a Resend or Brevo sending key "
+                "under Integrations > Email, or use your provider's alternate port if it has one (Resend: 2587)."
             ) from exc
         raise MailboxError(f"Could not sign in to SMTP: {_public(exc)}") from exc
     finally:

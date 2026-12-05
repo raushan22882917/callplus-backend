@@ -112,7 +112,7 @@ async def test_options_say_plainly_what_is_missing(client: AsyncClient, sent):
     assert (
         opts["whatsapp"]["available"] is False and "Connect WhatsApp" in opts["whatsapp"]["reason"]
     )
-    assert opts["sms"]["available"] is False and "SMS is not available" in opts["sms"]["reason"]
+    assert opts["sms"]["available"] is False and "SMS is not set up yet" in opts["sms"]["reason"]
     assert opts["email"]["available"] is False and "No email address" in opts["email"]["reason"]
 
 
@@ -139,7 +139,7 @@ async def test_sms_after_a_call_is_refused_in_plain_words(client: AsyncClient, s
         headers=_auth(tokens),
         json={"via": "sms", "text": "Thanks for calling Apna Salon!"},
     )
-    assert resp.status_code == 422 and "SMS is not available" in resp.json()["detail"]
+    assert resp.status_code == 422 and "SMS is not set up yet" in resp.json()["detail"]
     assert sent == []
     assert await _messages(call) == []
 
@@ -293,7 +293,7 @@ async def test_each_missing_piece_is_refused_in_plain_words(client: AsyncClient,
     empty = await post(via="sms", text="   ")
     bad = await post(via="fax", text="hi")
     assert "No email address" in no_mail.json()["detail"]
-    assert "SMS is not available" in no_sms.json()["detail"]
+    assert "SMS is not set up yet" in no_sms.json()["detail"]
     assert "Connect WhatsApp" in no_wa.json()["detail"]
     assert "Write a message" in empty.json()["detail"]
     assert bad.status_code == 422

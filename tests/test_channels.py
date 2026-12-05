@@ -326,7 +326,7 @@ async def test_inbox_merges_channels_unread_and_reply_routing(
     db_session.add(ChannelThread(tenant_id=tenant.id, conversation_id=sms.id, channel="sms", external_id="k", contact_address="+15550001234", via_address="+15559990000"))
     await db_session.commit()
     resp = await client.post(f"/api/v1/channels/conversations/{sms.id}/reply", headers=auth, json={"text": "On it"})
-    assert resp.status_code == 502 and "SMS is not available" in resp.json()["detail"]
+    assert resp.status_code == 502 and "Connect your Vobiz account" in resp.json()["detail"]
     voice_reply = await client.post(f"/api/v1/channels/conversations/{voice_conv.id}/reply", headers=auth, json={"text": "x"})
     assert voice_reply.status_code == 502
     thread = (await client.get(f"/api/v1/channels/conversations/{voice_conv.id}", headers=auth)).json()

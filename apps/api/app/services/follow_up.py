@@ -70,8 +70,13 @@ async def _whatsapp_account(
 
 
 async def _sms_from(db: AsyncSession, tenant_id: uuid.UUID) -> tuple[str | None, str | None]:
-    """(sending number, why not). SMS is no longer available, so there is never a sending number."""
-    return None, SMS_UNAVAILABLE
+    """(sender, why not): the sender chosen under Integrations > SMS, else the first number."""
+    from app.services import vobiz_sms
+
+    if await vobiz_sms.account_for(db, tenant_id) is None:
+        return None, SMS_UNAVAILABLE
+    sender = await vobiz_sms.default_sender(db, tenant_id)
+    return (sender, None) if sender else (None, SMS_UNAVAILABLE)
 
 
 def _digits(phone: str | None) -> str:
